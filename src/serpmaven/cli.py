@@ -26,6 +26,7 @@ from .parse import parse_serp
 from .pool import Pool, WorkerFailed
 from .progress import Progress
 from .proxy import NodeMavenDemoSource, NodeMavenSource, ProxyTemplate
+from .relay import Relay
 from .scraper import (
     KEEP_HOURS,
     RENEW_EVERY,
@@ -34,6 +35,7 @@ from .scraper import (
     Scraper,
     Settings,
     filter_params,
+    profile_session_id,
 )
 from .server import locale_problem
 
@@ -168,6 +170,37 @@ def _parser(prog: str = "serpmaven") -> argparse.ArgumentParser:
         help="save this proxy URL instead (any provider, with a {session} placeholder)",
     )
     login.set_defaults(handler=_login)
+
+    signin = sub.add_parser(
+        "signin",
+        help="sign in to Google once in a browser profile, for --profile",
+        description="Opens the browser on a profile folder, through the same proxy and "
+        "proxy session later --profile runs use, at Google's sign-in page. Sign in in the "
+        "window, then press Enter here. The password goes to Google only; serpmaven never "
+        "sees it. Use an account you can afford to have challenged: Google may ask it to "
+        "verify or lock it under heavy use.",
+    )
+    where = signin.add_mutually_exclusive_group()
+    where.add_argument("--proxy", help="proxy URL with a {session} placeholder")
+    where.add_argument("--nodemaven", action="store_true", help="NodeMaven gateway")
+    where.add_argument("--no-proxy", action="store_true", help="sign in from this machine")
+    signin.add_argument("--country", help="NodeMaven proxy country, e.g. us")
+    signin.add_argument(
+        "--profile",
+        type=Path,
+        metavar="DIR",
+        required=True,
+        help="the folder to keep the signed-in profile in",
+    )
+    signin.add_argument("--channel", help="browser channel, e.g. chrome")
+    signin.add_argument("--browser-arg", action="append", default=[], dest="browser_args")
+    signin.set_defaults(
+        handler=_signin,
+        engine=engines.DEFAULT_ENGINE,
+        nodemaven_demo=False,
+        keep_subuser=False,
+        traffic_limit_mb=None,
+    )
 
     logout = sub.add_parser("logout", help="delete the saved proxy login")
     logout.set_defaults(handler=_logout)
@@ -325,6 +358,15 @@ def _scraper_options(p: argparse.ArgumentParser) -> None:
         f"{KEEP_HOURS} hours old) nor save this run's in the config folder; "
         "an explicit --cookies-out is still written",
     )
+    p.add_argument(
+        "--profile",
+        type=Path,
+        metavar="DIR",
+        help="search in your own browser profile in DIR, signed in to Google with "
+        "`serpmaven signin --profile DIR`: result links come back direct, results "
+        "may be personalized, and the account can be asked to verify; one browser, "
+        "no cookie sets, one proxy session kept in the profile",
+    )
     p.add_argument("--hl", default="en", help="interface language of the results, e.g. de")
     p.add_argument(
         "--gl",
@@ -470,6 +512,8 @@ def _cookie_sets(args) -> tuple[tuple[tuple[dict, ...], ...], str | None, tuple[
     `--cookies` files win. Otherwise, while renewal is on, sets saved by an
     earlier run in the config folder (or `--cookies-out`) are used when at
     most KEEP_HOURS old, and this run's renewals are saved there in turn."""
+    if args.profile:
+        return (), None, ()  # a user's profile carries its own cookies; none leave it
     if args.cookies:
         return tuple(browser.load_cookies(f) for f in args.cookies), args.cookies_out, ()
     if not args.renew_cookies or args.no_keep_cookies:
@@ -537,6 +581,17 @@ def _settings(args, *, pages: int = 1, worker: int | None = None) -> Settings:
     if args.links is not None and args.links < 0:
         raise ValueError("--links must be 0 or more")
     browser_args = tuple(args.browser_args) + tuple(shlex.split(env.get("BROWSER_ARGS", "")))
+    profile = args.profile
+    if profile is not None:
+        if args.cookies or args.cookies_out:
+            raise ValueError("--profile carries its own cookies: drop --cookies/--cookies-out")
+        if getattr(args, "workers", 1) != 1:
+            raise ValueError("--profile opens one browser at a time: drop --workers")
+        if not profile.is_dir():
+            raise ValueError(
+                f"--profile {profile} is not a folder: create it with "
+                f"`serpmaven signin --profile {profile}` first"
+            )
     donors, donors_out, donor_files = _cookie_sets(args)
     return Settings(
         engine=args.engine,
@@ -566,10 +621,11 @@ def _settings(args, *, pages: int = 1, worker: int | None = None) -> Settings:
         lr=args.lr,
         lean=bool(args.lean),
         donors=donors,
-        renew_donors_every=args.renew_cookies,
+        renew_donors_every=0 if profile is not None else args.renew_cookies,
         donors_out=donors_out,
         donor_files=donor_files,
         donor_build=browser_build(args),
+        profile=str(profile) if profile is not None else None,
     )
 
 
@@ -1062,6 +1118,45 @@ def _login(args, *, prompt=input, secret=None) -> int:
     where = config.save({"nodemaven_login": login, "nodemaven_password": password})
     print(f"saved to {where}, readable by your user only")
     print('next: serpmaven search "best running shoes" -o results.jsonl')
+    return 0
+
+
+def _signin(args, *, prompt=input) -> int:
+    """Open the profile at Google's sign-in page and wait for the user."""
+    if not installer.interactive() and prompt is input:
+        raise ValueError("run `serpmaven signin` in a terminal: it waits for you to sign in")
+    _ready(args)
+    args.profile.mkdir(parents=True, exist_ok=True)
+    with _proxy_source(args) as proxy, ExitStack() as stack:
+        browser_proxy = None
+        if proxy is not None:
+            relay = Relay(proxy.for_session(profile_session_id(str(args.profile))))
+            browser_proxy = {"server": relay.start()}
+            stack.callback(relay.stop)
+        browser_args = tuple(args.browser_args) + tuple(shlex.split(env.get("BROWSER_ARGS", "")))
+        session = browser.BrowserSession(
+            browser_proxy,
+            headless=False,
+            channel=args.channel,
+            browser_args=browser_args,
+            profile_dir=str(args.profile),
+            keep_profile=True,
+        )
+        with session:
+            try:
+                session.page.goto(
+                    "https://accounts.google.com/", wait_until="domcontentloaded", timeout=90000
+                )
+            except Exception:
+                print(
+                    "the sign-in page did not load by itself: type accounts.google.com "
+                    "into the browser's address bar"
+                )
+            prompt("Sign in to Google in the browser window, then press Enter here. ")
+    print(
+        f"signed-in profile kept in {args.profile}; search with: "
+        f'serpmaven search "best running shoes" --profile {args.profile}'
+    )
     return 0
 
 

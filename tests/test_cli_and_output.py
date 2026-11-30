@@ -490,3 +490,41 @@ def test_every_worker_of_a_run_starts_from_the_same_kept_sets():
     first = cli._settings(args, worker=0).donors
     path.write_text(json.dumps(_set("second", time.time())))
     assert cli._settings(args, worker=1).donors == first
+
+
+def test_profile_turns_cookie_sets_off_and_refuses_what_it_cannot_share(tmp_path):
+    parse = cli._parser().parse_args
+    profile = tmp_path / "me"
+    profile.mkdir()
+    settings = cli._settings(parse(["search", "q", "--no-proxy", "--profile", str(profile)]))
+    assert settings.profile == str(profile)
+    assert settings.renew_donors_every == 0 and settings.donors == ()
+    assert settings.donors_out is None
+    for extra, message in (
+        (["--workers", "2"], "one browser"),
+        (["--cookies", "x.json"], "own cookies"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            cli._settings(parse(["search", "q", "--no-proxy", "--profile", str(profile), *extra]))
+    with pytest.raises(ValueError, match="signin"):
+        cli._settings(parse(["search", "q", "--no-proxy", "--profile", str(tmp_path / "no")]))
+
+
+def test_signin_needs_a_terminal(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.installer, "interactive", lambda: False)
+    args = cli._parser().parse_args(["signin", "--no-proxy", "--profile", str(tmp_path)])
+    with pytest.raises(ValueError, match="terminal"):
+        args.handler(args)
+
+
+def test_a_kept_profile_survives_close_and_a_temporary_one_does_not(tmp_path):
+    from serpmaven.browser import BrowserSession
+
+    mine = tmp_path / "mine"
+    mine.mkdir()
+    BrowserSession(profile_dir=str(mine), keep_profile=True).close()
+    assert mine.is_dir()
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    BrowserSession(profile_dir=str(temp)).close()
+    assert not temp.exists()

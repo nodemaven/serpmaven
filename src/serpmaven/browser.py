@@ -228,6 +228,7 @@ class BrowserSession:
         gl: str | None = None,
         cookies: list[dict] | tuple[dict, ...] = (),
         params: dict[str, str] | None = None,
+        keep_profile: bool = False,
     ) -> None:
         self._hl = hl
         self._gl = gl
@@ -244,9 +245,10 @@ class BrowserSession:
         self._args = list(browser_args)
         self._pw = None
         self._context = None
-        # A given directory (a copy of another identity's profile) is used as
-        # it is; either way the profile is removed on close.
+        # A given directory is used as it is. It is removed on close unless
+        # `keep_profile` says it belongs to the user (a signed-in profile).
         self._profile = profile_dir
+        self._keep_profile = keep_profile
         #: Cookies added before the first page, once: the profile keeps them
         #: across a restart.
         self._cookies = [dict(c) for c in cookies]
@@ -325,7 +327,7 @@ class BrowserSession:
 
     def close(self) -> None:
         self._shut()
-        if self._profile:
+        if self._profile and not self._keep_profile:
             shutil.rmtree(self._profile, ignore_errors=True)
         self._profile = None
 

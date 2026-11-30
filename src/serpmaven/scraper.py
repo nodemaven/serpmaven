@@ -188,6 +188,13 @@ class Settings:
     #: the organic links without the AI Overview, "People also ask" or related
     #: searches, on a lighter page.
     lean: bool = False
+    #: A browser profile directory of the user's own, usually signed in to a
+    #: Google account (`serpmaven signin`): every proxy IP opens it instead of
+    #: a fresh profile, with no warm-up and no cookie sets, and it is never
+    #: deleted. Google gives a signed-in profile direct result links. One
+    #: browser at a time, so no spares. Its Google cookies never go into a
+    #: cookie set.
+    profile: str | None = None
 
     def __post_init__(self) -> None:  # noqa: C901
         engines.get(self.engine)
@@ -209,6 +216,40 @@ class Settings:
                 raise ValueError(f"{name} must be a (low, high) pair with 0 <= low <= high")
         if self.location is not None:
             browser.uule(self.location)  # a name it cannot encode fails here, not mid-run
+        if self.profile is not None:
+            if self.donors or self.renew_donors_every or self.donors_out:
+                raise ValueError(
+                    "profile cannot be used with cookie sets: set renew_donors_every=0 "
+                    "and no donors or donors_out, so the account's cookies stay in it"
+                )
+            if self.spare:
+                raise ValueError("profile opens one browser at a time, so spare must be 0")
+            if self.engine != engines.DEFAULT_ENGINE:
+                raise ValueError(f"profile works with the {engines.DEFAULT_ENGINE} engine only")
+
+
+#: The file in a user's profile that holds its sticky session id.
+PROFILE_SESSION_FILE = "serpmaven-session"
+
+
+def profile_session_id(profile: str) -> str:
+    """The sticky session a user's profile always goes out through, made once and
+    kept in the profile: a signed-in account seen from one proxy IP rather than a
+    new one on every proxy session."""
+    path = Path(profile) / PROFILE_SESSION_FILE
+    try:
+        kept = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        kept = ""
+    if re.fullmatch(r"[A-Za-z0-9]{4,64}", kept):
+        return kept
+    made = new_session_id()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(made, encoding="utf-8")
+    except OSError:
+        pass  # a read-only profile still works, on a new session each run
+    return made
 
 
 def filter_params(s: Settings) -> dict[str, str]:
@@ -1038,21 +1079,26 @@ class Scraper:
         background thread; the identity is counted when it is adopted.
         """
         s = self.settings
-        session_id = new_session_id()
+        session_id = profile_session_id(s.profile) if s.profile else new_session_id()
         upstream = self.proxy.for_session(session_id) if self.proxy is not None else None
         relay, browser_proxy = self._relay_for(upstream)
         started = time.monotonic()
-        picked = self._donors.current()
+        picked = None if s.profile else self._donors.current()
         donor = {"cookies": picked[2]} if picked else {}
+        if s.profile:
+            # The user's own profile: opened as it is, kept on close.
+            donor = {"profile_dir": s.profile, "keep_profile": True}
         # Donor cookies stand in for the warm-up; no settle either, a first
-        # search right after launch is served as often with them.
+        # search right after launch is served as often with them. A user's
+        # profile carries its own cookies.
         pages = () if donor else ladder.pages(s.warmup)
         self._emit(
             {
                 "event": "warming",
                 "session": session_id,
                 "pages": len(pages),
-                "donor": bool(donor),
+                "donor": bool(picked),
+                "profile": bool(s.profile),
                 "spare": pinned,
             }
         )
