@@ -1189,7 +1189,8 @@ def _signin(args, *, prompt=input) -> int:
             prompt("Sign in to Google in the browser window, then press Enter here. ")
     print(
         f"signed-in profile kept in {args.profile}; search with: "
-        f'serpmaven search "best running shoes" --profile {args.profile}{_source_flags(args)}'
+        f'serpmaven search "best running shoes" --profile {shlex.quote(str(args.profile))}'
+        f"{_source_flags(args)}"
     )
     return 0
 

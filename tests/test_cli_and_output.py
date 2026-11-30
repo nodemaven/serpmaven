@@ -520,11 +520,17 @@ def test_a_profile_session_id_that_cannot_be_kept_stops_the_run(tmp_path, monkey
 
     from serpmaven import scraper as sc
 
-    def refuse(self, *a, **k):
+    def refuse(*a, **k):
         raise PermissionError("read-only")
 
-    monkeypatch.setattr(Path, "write_text", refuse)
+    monkeypatch.setattr(sc.os, "open", refuse)
     with pytest.raises(ValueError, match="cannot keep the proxy session id"):
+        sc.profile_session_id(str(tmp_path))
+    monkeypatch.undo()
+    first = sc.profile_session_id(str(tmp_path))
+    assert sc.profile_session_id(str(tmp_path)) == first
+    (Path(tmp_path) / sc.PROFILE_SESSION_FILE).write_text("bad id!", encoding="utf-8")
+    with pytest.raises(ValueError, match="delete it"):
         sc.profile_session_id(str(tmp_path))
 
 

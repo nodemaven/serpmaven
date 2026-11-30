@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import functools
 import gzip
+import os
 import random
 import re
 import threading
@@ -237,23 +238,37 @@ def profile_session_id(profile: str) -> str:
     kept in the profile: a signed-in account seen from one proxy IP rather than a
     new one on every proxy session."""
     path = Path(profile) / PROFILE_SESSION_FILE
-    try:
-        kept = path.read_text(encoding="utf-8").strip()
-    except OSError:
-        kept = ""
-    if re.fullmatch(r"[A-Za-z0-9]{4,64}", kept):
-        return kept
-    made = new_session_id()
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(made, encoding="utf-8")
-    except OSError as exc:
-        # Going on with an id nothing remembers would show the account from a new
-        # address on the next proxy session.
-        raise ValueError(
-            f"cannot keep the proxy session id in {path}: {describe_error(exc)}"
-        ) from None
-    return made
+    for _ in range(2):
+        try:
+            kept = path.read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            kept = None
+        except OSError as exc:
+            raise ValueError(
+                f"cannot read the proxy session id in {path}: {describe_error(exc)}"
+            ) from None
+        if kept is not None:
+            if re.fullmatch(r"[A-Za-z0-9]{4,64}", kept):
+                return kept
+            raise ValueError(f"{path} does not hold a session id; delete it to make a new one")
+        made = new_session_id()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            # Created exclusively: two runs starting at once on a new profile agree on
+            # the id the first one wrote rather than each keeping its own.
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            continue  # another run made it first: read theirs
+        except OSError as exc:
+            # Going on with an id nothing remembers would show the account from a new
+            # address on the next proxy session.
+            raise ValueError(
+                f"cannot keep the proxy session id in {path}: {describe_error(exc)}"
+            ) from None
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(made)
+        return made
+    raise ValueError(f"cannot read the proxy session id in {path}")
 
 
 def filter_params(s: Settings) -> dict[str, str]:
