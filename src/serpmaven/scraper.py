@@ -247,8 +247,12 @@ def profile_session_id(profile: str) -> str:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(made, encoding="utf-8")
-    except OSError:
-        pass  # a read-only profile still works, on a new session each run
+    except OSError as exc:
+        # Going on with an id nothing remembers would show the account from a new
+        # address on the next proxy session.
+        raise ValueError(
+            f"cannot keep the proxy session id in {path}: {describe_error(exc)}"
+        ) from None
     return made
 
 

@@ -587,6 +587,7 @@ def _settings(args, *, pages: int = 1, worker: int | None = None) -> Settings:
             raise ValueError("--profile carries its own cookies: drop --cookies/--cookies-out")
         if getattr(args, "workers", 1) != 1:
             raise ValueError("--profile opens one browser at a time: drop --workers")
+        _profile_proxy_is_sticky(args)
         if not profile.is_dir():
             raise ValueError(
                 f"--profile {profile} is not a folder: create it with "
@@ -725,6 +726,8 @@ def _cache(args) -> ResultCache | None:
         "resolve_links": settings.resolve_links,
         "proxy_country": getattr(args, "country", None),
         "proxy": _proxy_identity(args),
+        # A signed-in profile's results are its own; never answer another's from them.
+        "profile": str(args.profile.resolve()) if args.profile else None,
         **filter_params(settings),
     }
     directory = args.cache_dir or config.directory() / "cache"
@@ -1121,18 +1124,49 @@ def _login(args, *, prompt=input, secret=None) -> int:
     return 0
 
 
+def _profile_proxy_is_sticky(args) -> None:
+    """A signed-in profile must keep one proxy IP: refuse a proxy URL without a
+    {session} placeholder. Where the proxy comes from is checked later, as usual."""
+    try:
+        kind, url = _source_kind(args)
+    except ValueError:
+        return
+    if kind == "url" and not ProxyTemplate(url).sticky:
+        raise ValueError(
+            "--profile needs a sticky proxy: put {session} where your provider expects a "
+            "session id, so the signed-in account keeps one proxy IP"
+        )
+
+
+def _source_flags(args) -> str:
+    """The proxy options of this command, for a command line to print; never a URL,
+    which can carry a password."""
+    if args.no_proxy:
+        return " --no-proxy"
+    if args.proxy:
+        return ' --proxy "<the same proxy URL>"'
+    if args.nodemaven:
+        return " --nodemaven" + (f" --country {args.country}" if args.country else "")
+    return f" --country {args.country}" if args.country else ""
+
+
 def _signin(args, *, prompt=input) -> int:
     """Open the profile at Google's sign-in page and wait for the user."""
     if not installer.interactive() and prompt is input:
         raise ValueError("run `serpmaven signin` in a terminal: it waits for you to sign in")
     _ready(args)
+    _profile_proxy_is_sticky(args)
     args.profile.mkdir(parents=True, exist_ok=True)
     with _proxy_source(args) as proxy, ExitStack() as stack:
         browser_proxy = None
         if proxy is not None:
-            relay = Relay(proxy.for_session(profile_session_id(str(args.profile))))
-            browser_proxy = {"server": relay.start()}
-            stack.callback(relay.stop)
+            browser_proxy = proxy.for_session(profile_session_id(str(args.profile)))
+            # The counting relay speaks HTTP to the upstream; other schemes go to the
+            # browser as they are, as they do in a search.
+            if browser_proxy["server"].startswith("http://"):
+                relay = Relay(browser_proxy)
+                browser_proxy = {"server": relay.start()}
+                stack.callback(relay.stop)
         browser_args = tuple(args.browser_args) + tuple(shlex.split(env.get("BROWSER_ARGS", "")))
         session = browser.BrowserSession(
             browser_proxy,
@@ -1155,7 +1189,7 @@ def _signin(args, *, prompt=input) -> int:
             prompt("Sign in to Google in the browser window, then press Enter here. ")
     print(
         f"signed-in profile kept in {args.profile}; search with: "
-        f'serpmaven search "best running shoes" --profile {args.profile}'
+        f'serpmaven search "best running shoes" --profile {args.profile}{_source_flags(args)}'
     )
     return 0
 

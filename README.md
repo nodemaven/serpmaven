@@ -432,8 +432,9 @@ JSON list of Playwright cookie records, or an object with that list under
 browser on a profile folder at Google's sign-in page; you sign in there, and
 later runs with `--profile DIR` search in that profile. Google gives a signed-in
 browser direct result links, so nothing has to be resolved, and the results may
-be personalized to the account. Every run goes out through one proxy session kept
-in the profile, so the account is seen from one address; the profile is used by
+be personalized to the account. Through a proxy, every run goes out through one
+sticky proxy session kept in the profile, so the account is seen from one address
+(with `--no-proxy`, from this machine's); the profile is used by
 one browser at a time and never gets a cookie set. Use an account you can afford
 to have challenged: under heavy use Google may ask it to verify or lock it.
 

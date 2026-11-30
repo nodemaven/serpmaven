@@ -203,7 +203,9 @@ class BrowserSession:
     """A Patchright persistent context bound to one proxy session.
 
     Use as a context manager. The profile directory is temporary and removed on
-    close, so an identity is never reused by accident after it is retired.
+    close, so an identity is never reused by accident after it is retired - unless
+    the caller passes its own `profile_dir` with `keep_profile=True` (a user's
+    signed-in profile), which is opened as it is and left in place.
 
     `browser_args` are extra Chromium switches. **Never pass a
     `--disable-features` here**: Chromium honours only the last such switch, so
@@ -247,6 +249,8 @@ class BrowserSession:
         self._context = None
         # A given directory is used as it is. It is removed on close unless
         # `keep_profile` says it belongs to the user (a signed-in profile).
+        if keep_profile and not profile_dir:
+            raise ValueError("keep_profile needs the profile_dir it keeps")
         self._profile = profile_dir
         self._keep_profile = keep_profile
         #: Cookies added before the first page, once: the profile keeps them

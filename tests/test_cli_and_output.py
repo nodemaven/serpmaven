@@ -503,11 +503,41 @@ def test_profile_turns_cookie_sets_off_and_refuses_what_it_cannot_share(tmp_path
     for extra, message in (
         (["--workers", "2"], "one browser"),
         (["--cookies", "x.json"], "own cookies"),
+        (["--spare", "1"], "spare"),
+        (["--engine", "cloak"], "engine"),
     ):
         with pytest.raises(ValueError, match=message):
             cli._settings(parse(["search", "q", "--no-proxy", "--profile", str(profile), *extra]))
     with pytest.raises(ValueError, match="signin"):
         cli._settings(parse(["search", "q", "--no-proxy", "--profile", str(tmp_path / "no")]))
+    rotating = ["search", "q", "--proxy", "http://u:p@gate.example.com:7000", "--profile"]
+    with pytest.raises(ValueError, match="sticky"):
+        cli._settings(parse([*rotating, str(profile)]))
+
+
+def test_a_profile_session_id_that_cannot_be_kept_stops_the_run(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from serpmaven import scraper as sc
+
+    def refuse(self, *a, **k):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(Path, "write_text", refuse)
+    with pytest.raises(ValueError, match="cannot keep the proxy session id"):
+        sc.profile_session_id(str(tmp_path))
+
+
+def test_cached_results_are_kept_per_profile(tmp_path):
+    parse = cli._parser().parse_args
+    one, two = tmp_path / "one", tmp_path / "two"
+    one.mkdir()
+    two.mkdir()
+    base = ["search", "q", "--no-proxy", "--cache-ttl", "60", "--cache-dir", str(tmp_path / "c")]
+    a = cli._cache(parse([*base, "--profile", str(one)]))
+    b = cli._cache(parse([*base, "--profile", str(two)]))
+    c = cli._cache(parse(base))
+    assert len({a._file("q"), b._file("q"), c._file("q")}) == 3
 
 
 def test_signin_needs_a_terminal(tmp_path, monkeypatch):
@@ -528,3 +558,10 @@ def test_a_kept_profile_survives_close_and_a_temporary_one_does_not(tmp_path):
     temp.mkdir()
     BrowserSession(profile_dir=str(temp)).close()
     assert not temp.exists()
+
+
+def test_keep_profile_needs_the_profile_it_keeps():
+    from serpmaven.browser import BrowserSession
+
+    with pytest.raises(ValueError, match="profile_dir"):
+        BrowserSession(keep_profile=True)
