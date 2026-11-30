@@ -72,11 +72,20 @@ def test_parse_command_reads_a_page_saved_by_save_html(tmp_path, capsys):
 
 
 def test_parse_command_reports_a_broken_gzip_file_in_one_line(tmp_path, capsys):
-    broken = tmp_path / "cut.html.gz"
-    broken.write_bytes(bytes((0x1F, 0x8B)) + b"not really gzip")
-    assert cli.main(["parse", str(broken)]) == 1
-    err = capsys.readouterr().err
-    assert "cannot be read" in err and "Traceback" not in err
+    import gzip
+
+    good = gzip.compress(pages.results_page().encode("utf-8"))
+    for name, data in (
+        ("header.html.gz", bytes((0x1F, 0x8B)) + b"not really gzip"),
+        # A valid header with the deflate data damaged.
+        ("body.html.gz", good[:12] + bytes(b ^ 0xFF for b in good[12:40]) + good[40:]),
+        ("cut.html.gz", good[: len(good) // 2]),
+    ):
+        broken = tmp_path / name
+        broken.write_bytes(data)
+        assert cli.main(["parse", str(broken)]) == 1, name
+        err = capsys.readouterr().err
+        assert len(err.strip().splitlines()) == 1 and "cannot be read" in err, name
 
 
 def test_parse_command_refuses_to_parse_a_refusal(tmp_path, capsys):
