@@ -203,7 +203,9 @@ class BrowserSession:
     """A Patchright persistent context bound to one proxy session.
 
     Use as a context manager. The profile directory is temporary and removed on
-    close, so an identity is never reused by accident after it is retired.
+    close, so an identity is never reused by accident after it is retired - unless
+    the caller passes its own `profile_dir` with `keep_profile=True` (a user's
+    signed-in profile), which is opened as it is and left in place.
 
     `browser_args` are extra Chromium switches. **Never pass a
     `--disable-features` here**: Chromium honours only the last such switch, so
@@ -228,6 +230,7 @@ class BrowserSession:
         gl: str | None = None,
         cookies: list[dict] | tuple[dict, ...] = (),
         params: dict[str, str] | None = None,
+        keep_profile: bool = False,
     ) -> None:
         self._hl = hl
         self._gl = gl
@@ -244,9 +247,12 @@ class BrowserSession:
         self._args = list(browser_args)
         self._pw = None
         self._context = None
-        # A given directory (a copy of another identity's profile) is used as
-        # it is; either way the profile is removed on close.
+        # A given directory is used as it is. It is removed on close unless
+        # `keep_profile` says it belongs to the user (a signed-in profile).
+        if keep_profile and not profile_dir:
+            raise ValueError("keep_profile needs the profile_dir it keeps")
         self._profile = profile_dir
+        self._keep_profile = keep_profile
         #: Cookies added before the first page, once: the profile keeps them
         #: across a restart.
         self._cookies = [dict(c) for c in cookies]
@@ -325,7 +331,7 @@ class BrowserSession:
 
     def close(self) -> None:
         self._shut()
-        if self._profile:
+        if self._profile and not self._keep_profile:
             shutil.rmtree(self._profile, ignore_errors=True)
         self._profile = None
 

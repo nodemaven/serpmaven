@@ -490,3 +490,84 @@ def test_every_worker_of_a_run_starts_from_the_same_kept_sets():
     first = cli._settings(args, worker=0).donors
     path.write_text(json.dumps(_set("second", time.time())))
     assert cli._settings(args, worker=1).donors == first
+
+
+def test_profile_turns_cookie_sets_off_and_refuses_what_it_cannot_share(tmp_path):
+    parse = cli._parser().parse_args
+    profile = tmp_path / "me"
+    profile.mkdir()
+    settings = cli._settings(parse(["search", "q", "--no-proxy", "--profile", str(profile)]))
+    assert settings.profile == str(profile)
+    assert settings.renew_donors_every == 0 and settings.donors == ()
+    assert settings.donors_out is None
+    for extra, message in (
+        (["--workers", "2"], "one browser"),
+        (["--cookies", "x.json"], "own cookies"),
+        (["--spare", "1"], "spare"),
+        (["--engine", "cloak"], "engine"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            cli._settings(parse(["search", "q", "--no-proxy", "--profile", str(profile), *extra]))
+    with pytest.raises(ValueError, match="signin"):
+        cli._settings(parse(["search", "q", "--no-proxy", "--profile", str(tmp_path / "no")]))
+    rotating = ["search", "q", "--proxy", "http://u:p@gate.example.com:7000", "--profile"]
+    with pytest.raises(ValueError, match="sticky"):
+        cli._settings(parse([*rotating, str(profile)]))
+
+
+def test_a_profile_session_id_that_cannot_be_kept_stops_the_run(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from serpmaven import scraper as sc
+
+    def refuse(*a, **k):
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(sc.os, "open", refuse)
+    with pytest.raises(ValueError, match="cannot keep the proxy session id"):
+        sc.profile_session_id(str(tmp_path))
+    monkeypatch.undo()
+    first = sc.profile_session_id(str(tmp_path))
+    assert sc.profile_session_id(str(tmp_path)) == first
+    (Path(tmp_path) / sc.PROFILE_SESSION_FILE).write_text("bad id!", encoding="utf-8")
+    with pytest.raises(ValueError, match="delete it"):
+        sc.profile_session_id(str(tmp_path))
+
+
+def test_cached_results_are_kept_per_profile(tmp_path):
+    parse = cli._parser().parse_args
+    one, two = tmp_path / "one", tmp_path / "two"
+    one.mkdir()
+    two.mkdir()
+    base = ["search", "q", "--no-proxy", "--cache-ttl", "60", "--cache-dir", str(tmp_path / "c")]
+    a = cli._cache(parse([*base, "--profile", str(one)]))
+    b = cli._cache(parse([*base, "--profile", str(two)]))
+    c = cli._cache(parse(base))
+    assert len({a._file("q"), b._file("q"), c._file("q")}) == 3
+
+
+def test_signin_needs_a_terminal(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli.installer, "interactive", lambda: False)
+    args = cli._parser().parse_args(["signin", "--no-proxy", "--profile", str(tmp_path)])
+    with pytest.raises(ValueError, match="terminal"):
+        args.handler(args)
+
+
+def test_a_kept_profile_survives_close_and_a_temporary_one_does_not(tmp_path):
+    from serpmaven.browser import BrowserSession
+
+    mine = tmp_path / "mine"
+    mine.mkdir()
+    BrowserSession(profile_dir=str(mine), keep_profile=True).close()
+    assert mine.is_dir()
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    BrowserSession(profile_dir=str(temp)).close()
+    assert not temp.exists()
+
+
+def test_keep_profile_needs_the_profile_it_keeps():
+    from serpmaven.browser import BrowserSession
+
+    with pytest.raises(ValueError, match="profile_dir"):
+        BrowserSession(keep_profile=True)

@@ -63,6 +63,7 @@ SAMPLES = {
     "--renew-cookies": Sample("7", "renew_donors_every"),
     "--cookies-out": Sample("sets", "donors_out"),
     "--no-keep-cookies": Sample(field="donors_out"),
+    "--profile": Sample(".", "profile"),
     # Queries and pages.
     "--gap": Sample("0,1", "gap_seconds"),
     "--no-hybrid": Sample(field="hybrid"),

@@ -428,6 +428,16 @@ and with `--renew-cookies` the next successful renewal brings the sets back. A f
 JSON list of Playwright cookie records, or an object with that list under
 `"cookies"`, and must hold Google's `NID` cookie.
 
+**Your own signed-in profile.** `serpmaven signin --profile DIR` opens the
+browser on a profile folder at Google's sign-in page; you sign in there, and
+later runs with `--profile DIR` search in that profile. Google gives a signed-in
+browser direct result links, so nothing has to be resolved, and the results may
+be personalized to the account. Through a proxy, every run goes out through one
+sticky proxy session kept in the profile, so the account is seen from one address
+(with `--no-proxy`, from this machine's); the profile is used by
+one browser at a time and never gets a cookie set. Use an account you can afford
+to have challenged: under heavy use Google may ask it to verify or lock it.
+
 **Result links.** Google wraps result links in encrypted `/goto` redirects.
 Each one is resolved with a small request on the proxy IP the page came from,
 with that page's cookies, in the background while the next query runs; a link
@@ -475,6 +485,7 @@ The defaults come from measurements in
 | `--renew-cookies N` | 5 | Every N served queries, try to make a proxy IP's Google cookies the set new proxy IPs start from (skipped when they hold no `NID`); `0` turns renewal off: without `--cookies`, every new proxy IP warms up (unless `--warmup off`) |
 | `--cookies-out DIR` | | Keep renewed cookie sets in DIR instead of the config folder; the next run starts from them, or pass them to `--cookies` |
 | `--no-keep-cookies` | | Do not start from cookie sets an earlier run kept, and do not keep this run's in the config folder; a `--cookies-out DIR` given with it is still written |
+| `--profile DIR` | | Search in your own browser profile in DIR, signed in to Google with `serpmaven signin --profile DIR`: direct result links, possibly personalized results, one browser, no cookie sets |
 | `--warmup` | `L3` | Pages a fresh proxy IP opens before its first query: `L3`, `light` (without Google Trends: much less traffic, served on the first query less often), `L2`, `L1`, `off` |
 | `--spare N` | 0 | Proxy IPs warmed in the background so a retired one is replaced at once; each costs a warm-up |
 | `--gap LOW,HIGH` | 2,5 | Seconds between queries on one proxy IP |

@@ -1735,3 +1735,33 @@ def test_the_hold_on_pages_waiting_for_links_applies_between_pages_of_one_query(
     finally:
         _GatedResolver.gate.set()
         s.close()
+
+
+def test_a_users_profile_is_opened_as_it_is_with_one_kept_proxy_session(tmp_path):
+    profile = tmp_path / "me"
+    profile.mkdir()
+    events = []
+    settings = Settings(
+        profile=str(profile), renew_donors_every=0, gap_seconds=(0, 0), dwell_seconds=(0, 0)
+    )
+    s = scraper([[REFUSED], [SERVED]], settings, events=events)
+    records = list(s.run(["best running shoes"]))
+    assert records[0]["search_parameters"]["q"] == "best running shoes"
+    for opened in FakeSession.opened:
+        assert opened.options["profile_dir"] == str(profile)
+        assert opened.options["keep_profile"] is True
+        assert "cookies" not in opened.options
+        assert opened.visited == []  # no warm-up: the profile has its own cookies
+    sessions = {e["session"] for e in events if e.get("event") == "warming"}
+    kept = (profile / "serpmaven-session").read_text(encoding="utf-8")
+    assert sessions == {kept}  # the second proxy session is the same one again
+    assert profile.is_dir()
+
+
+def test_a_profile_takes_no_cookie_sets_and_no_spares(tmp_path):
+    with pytest.raises(ValueError, match="cookie sets"):
+        Settings(profile=str(tmp_path))  # cookie-set renewal is on by default
+    with pytest.raises(ValueError, match="cookie sets"):
+        Settings(profile=str(tmp_path), renew_donors_every=0, donors=(({"name": "NID"},),))
+    with pytest.raises(ValueError, match="spare"):
+        Settings(profile=str(tmp_path), renew_donors_every=0, spare=1)
