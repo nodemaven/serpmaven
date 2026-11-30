@@ -71,6 +71,14 @@ def test_parse_command_reads_a_page_saved_by_save_html(tmp_path, capsys):
     assert len(json.loads(capsys.readouterr().out)["organic_results"]) == 3
 
 
+def test_parse_command_reports_a_broken_gzip_file_in_one_line(tmp_path, capsys):
+    broken = tmp_path / "cut.html.gz"
+    broken.write_bytes(bytes((0x1F, 0x8B)) + b"not really gzip")
+    assert cli.main(["parse", str(broken)]) == 1
+    err = capsys.readouterr().err
+    assert "cannot be read" in err and "Traceback" not in err
+
+
 def test_parse_command_refuses_to_parse_a_refusal(tmp_path, capsys):
     saved = tmp_path / "sorry.html"
     saved.write_text(pages.SORRY_PAGE, encoding="utf-8")
