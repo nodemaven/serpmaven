@@ -62,6 +62,32 @@ def test_parse_command_reads_a_saved_page(tmp_path, capsys):
     assert len(out["organic_results"]) == 3
 
 
+def test_parse_command_reads_a_page_saved_by_save_html(tmp_path, capsys):
+    import gzip
+
+    saved = tmp_path / "0001_ok_q_p1.html.gz"
+    saved.write_bytes(gzip.compress(pages.results_page().encode("utf-8")))
+    assert cli.main(["parse", str(saved)]) == 0
+    assert len(json.loads(capsys.readouterr().out)["organic_results"]) == 3
+
+
+def test_parse_command_reports_a_broken_gzip_file_in_one_line(tmp_path, capsys):
+    import gzip
+
+    good = gzip.compress(pages.results_page().encode("utf-8"))
+    for name, data in (
+        ("header.html.gz", bytes((0x1F, 0x8B)) + b"not really gzip"),
+        # A valid header with the deflate data damaged.
+        ("body.html.gz", good[:12] + bytes(b ^ 0xFF for b in good[12:40]) + good[40:]),
+        ("cut.html.gz", good[: len(good) // 2]),
+    ):
+        broken = tmp_path / name
+        broken.write_bytes(data)
+        assert cli.main(["parse", str(broken)]) == 1, name
+        err = capsys.readouterr().err
+        assert len(err.strip().splitlines()) == 1 and "cannot be read" in err, name
+
+
 def test_parse_command_refuses_to_parse_a_refusal(tmp_path, capsys):
     saved = tmp_path / "sorry.html"
     saved.write_text(pages.SORRY_PAGE, encoding="utf-8")

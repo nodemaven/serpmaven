@@ -286,7 +286,7 @@ switch with minimal mapping.
 - `local_results`: the places of the map pack on local queries (name, rating, reviews, type, address, phone, opening hours)
 - `exit`: which proxy IP (sticky session) answered and how many bytes the page cost
 - `search_metadata.fetched_with`: `http` or `browser`
-- `search_metadata.timings`: seconds per step (`http` for a page fetched over HTTP; `type`, `load`, `ready` and `read` for one the browser rendered; `parse`; `links`, which overlaps the next query)
+- `search_metadata.timings`: seconds per step (`http` for a page fetched over HTTP; `load`, `ready` and `read` for one the browser rendered; `parse`; `links`, which overlaps the next query)
 - A query that failed is a record too, with an `error`
 - `search_metadata.cached`: `true` on a record answered from `--cache-ttl`
 
@@ -387,7 +387,7 @@ To build it yourself: `docker build -t serpmaven .`
    stops instead of spending more traffic.
 
 <details>
-<summary><b>More detail: HTTP between checks, holding proxy IPs, copied cookies, result links, traffic</b></summary>
+<summary><b>More detail: HTTP between checks, holding proxy IPs, saved cookies, your own profile, result links, traffic</b></summary>
 
 <br>
 
@@ -536,7 +536,8 @@ Early. The `cloak` engine (`--engine cloak`) is experimental; `patchright` is
 the default.
 
 Google changes its pages often. If results come back empty or wrong, run with
-`--save-html DIR` and open an issue with what you see.
+`--save-html DIR` and open an issue with what you see. `serpmaven parse FILE`
+parses a saved page (as `--save-html` writes it, or plain HTML) again, offline.
 
 You are responsible for using this within Google's terms and the law where you
 run it.
