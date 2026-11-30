@@ -11,27 +11,14 @@ Traffic is counted by a loopback relay per identity (see `relay`);
 With `spare` set, the next identities are warmed in the background while the
 current one serves, so a retired exit is replaced without waiting for a
 warm-up.
-
-With `clones` set, the browser profile of the first exit Google serves is
-copied, and the next exits start from those copies on new sticky sessions
-instead of warming from scratch. Google's acceptance follows the profile more
-than the address: a copy is served about as often as the profile it was taken
-from, and refused when that one would be, so a copy that is refused on its
-first query ends the copying.
 """
 
 from __future__ import annotations
 
-import contextlib
-import copy
 import functools
 import gzip
-import json
-import os
 import random
 import re
-import shutil
-import tempfile
 import threading
 import time
 from collections import deque
@@ -45,18 +32,21 @@ from typing import Any
 from . import browser, engines, quality
 from . import warmup as ladder
 from .classify import Verdict, classify
+
+# Split out of this module; imported here so `serpmaven.scraper` keeps them.
+from .donors import DONOR_REFUSALS, DONOR_SLOTS, KEEP_HOURS, RENEW_EVERY, Donors  # noqa: F401
+from .errors import _CREDENTIALS, describe_error  # noqa: F401
 from .hybrid import Headers, HybridSession
 from .links import LinkResolver
 from .output import build_record
 from .parse import parse_serp
+from .pending import PendingLinks, _fill_links, _unresolved  # noqa: F401
 from .proxy import ProxySource, new_session_id
 from .relay import Relay
 
 MB = 1024 * 1024
 MAX_SPARES = 3
-MAX_CLONES = 50
 TOP_HOSTS = 10
-DIRECT_MODES = ("all", "follow-ups", "none")
 #: Records held back while their links resolve in the background; past this
 #: the run waits for the oldest instead of opening more pages ahead of it.
 #: Google holds some links for up to half a minute, so a page's links can take
@@ -70,119 +60,12 @@ LINK_WORKERS = 4
 PREWARM_QUERIES = ("weather", "news", "translate", "time", "maps")
 
 
-_CREDENTIALS = re.compile(r"//[^/\s:@]+:[^@\s]+@")
 #: Chromium's own network failures: the tunnel, TLS or the connection broke.
 _NETWORK_ERROR = re.compile(r"net::ERR_")
 
 #: A browser that crashed or was closed under the search: a second search on it
 #: fails the same way or hangs.
 _BROWSER_GONE = re.compile(r"crashed|has been closed", re.IGNORECASE)
-
-
-def describe_error(exc: BaseException) -> str:
-    """One line naming an exception, for records and events.
-
-    Browser errors can be long and can quote the proxy URL they were given, so
-    only the first line is kept, it is truncated, and `user:pass@` is masked.
-    """
-    lines = str(exc).strip().splitlines()
-    first = _CREDENTIALS.sub("//***@", lines[0] if lines else "")[:200]
-    return f"{type(exc).__name__}: {first}" if first else type(exc).__name__
-
-
-#: Chromium's single-instance locks, which must not travel with a copy.
-_PROFILE_LOCKS = shutil.ignore_patterns("Singleton*", "lockfile", "*.lock")
-
-#: Where Chromium keeps the cookie database, newest layout first.
-_COOKIE_DIRS = (os.path.join("Default", "Network"), "Default")
-
-#: Chromium's HTTP cache. Google's shared scripts, styles and images land here
-#: during a hold, which is what makes later pages cheaper; a copy that carries
-#: it starts with cheap pages. The compiled-code cache next to it saves no
-#: traffic and stays behind.
-_HTTP_CACHE = os.path.join("Default", "Cache")
-
-#: Copies carrying the HTTP cache refused on their first query, over a whole
-#: run, after which copies carry the cookie jar alone.
-CACHE_REFUSALS = 2
-#: Exits started from one cookie set and refused on their first query, in a
-#: row, before the next set is used. A set refused once can be served again on
-#: the next exit; two in a row usually means it is out of favour for a while.
-DONOR_REFUSALS = 2
-#: Cookie sets renewal keeps, each from a different served exit, so a refused
-#: set has fresh ones to hand over to instead of one set overwritten in place.
-DONOR_SLOTS = 4
-#: How old a cookie set an earlier run saved may be and still start a run.
-#: A set kept 24 hours on the same machine was served as often as a fresh one.
-KEEP_HOURS = 24
-#: Served queries on an exit between renewals of the cookie set, by default.
-#: An exit started from a set gets results as good as one warmed up from scratch,
-#: at a fraction of the traffic, so the first set is taken early: a short session,
-#: such as an agent's, rarely reaches a large number before an exit is refused.
-RENEW_EVERY = 5
-
-
-def _retry_copy(copy, dest: str, attempts: int) -> None:
-    """Run `copy` into a fresh `dest`, retrying on OSError.
-
-    Windows can hold a file of a just-closed browser for a moment, so a failed
-    copy is retried after a short wait.
-    """
-    for attempt in range(attempts):
-        shutil.rmtree(dest, ignore_errors=True)
-        try:
-            copy()
-            return
-        except OSError:
-            if attempt + 1 == attempts:
-                raise
-            time.sleep(1.0)
-
-
-def _copy_profile(source: str, dest: str, attempts: int = 5, cache: bool = True) -> None:
-    """Copy a closed browser profile into `dest` (created or replaced); without
-    `cache`, its HTTP cache stays behind."""
-    skip = os.path.normcase(os.path.join(source, _HTTP_CACHE))
-
-    def ignore(folder: str, names: list[str]) -> set[str]:
-        left = set(_PROFILE_LOCKS(folder, names))
-        if not cache and os.path.normcase(os.path.join(folder, "Cache")) == skip:
-            left.add("Cache")
-        return left
-
-    _retry_copy(lambda: shutil.copytree(source, dest, ignore=ignore), dest, attempts)
-
-
-def _copy_jar(source: str, dest: str, attempts: int = 5, cache: bool = False) -> None:
-    """Copy the cookie jar of a closed profile into a new profile at `dest`.
-
-    The new profile holds the cookie database and `Local State`, which carries
-    the key that decrypts it, and with `cache` the HTTP cache; storage, history
-    and the rest stay behind.
-    """
-    for rel in _COOKIE_DIRS:
-        folder = os.path.join(source, rel)
-        if os.path.isfile(os.path.join(folder, "Cookies")):
-            break
-    else:
-        raise RuntimeError("no cookie database in the profile")
-    names = [n for n in os.listdir(folder) if n.startswith("Cookies")]
-
-    def copy() -> None:
-        os.makedirs(os.path.join(dest, rel))
-        for name in names:
-            shutil.copy2(os.path.join(folder, name), os.path.join(dest, rel, name))
-        state = os.path.join(source, "Local State")
-        if os.path.isfile(state):
-            shutil.copy2(state, os.path.join(dest, "Local State"))
-        if cache and os.path.isdir(os.path.join(source, _HTTP_CACHE)):
-            shutil.copytree(
-                os.path.join(source, _HTTP_CACHE),
-                os.path.join(dest, _HTTP_CACHE),
-                ignore=_PROFILE_LOCKS,
-            )
-
-    _retry_copy(copy, dest, attempts)
 
 
 class ExitsRefused(RuntimeError):
@@ -260,30 +143,9 @@ class Settings:
     #: so the next exit is ready when this one is retired. Each costs a
     #: warm-up's traffic whether it is used or not.
     spare: int = 0
-    #: New exits started from copies of the first served exit's profile,
-    #: instead of each warming its own. 0 turns copying off.
-    clones: int = 0
-    #: Seconds after which the copied profile is not used any more. Copies of a
-    #: template well past an hour old keep being served; one that is refused
-    #: on its first query ends the template whatever its age.
-    clone_max_age: float = 3 * 3600.0
-    #: How a query is entered into Google's search box: "type" key by key,
-    #: "insert" all at once, "words" one word at a time.
-    input: str = "type"
-    #: Which queries open the results page directly instead of going through
-    #: the box: "all", "follow-ups" (all but an exit's first) or "none".
-    direct: str = "all"
-    #: Leave each query's last results page for about:blank once it is read,
-    #: so the scripts and requests Google starts after the page has loaded
-    #: stop with it. They are most of a page's traffic.
-    stop_after_read: bool = False
     #: Wait between relaunching a warmed profile and its first search: a
     #: search the moment the browser starts is refused far more often.
     settle_seconds: tuple[float, float] = (40.0, 60.0)
-    #: Copies refused on their first query, in a row, that end the template. A
-    #: copy that is served resets the count. Below `breaker`, which would stop
-    #: the run first.
-    clone_refusals: int = 1
     #: Results pages on one browser before it is closed and opened again on
     #: the same profile and exit. Google's renderer grows by 10-20 MB a page
     #: and a new tab reuses it, so only a new browser gives the memory back;
@@ -292,10 +154,6 @@ class Settings:
     #: count; the hybrid still restarts once per run, after its first served
     #: browser search, to read Chromium's request headers (see `hybrid`).
     restart_every: int = 50
-    #: Copies carry the template's HTTP cache, so a new exit starts with the
-    #: cheap pages of a long hold. After CACHE_REFUSALS refused copies that
-    #: carried it, the rest of the run copies the cookie jar alone.
-    clone_cache: bool = True
     #: Fetch results pages over HTTP with the browser's cookies and headers,
     #: and use the browser only for Google's checks (see `hybrid`). Needs the
     #: relay; an engine that cannot do it ignores it.
@@ -314,8 +172,7 @@ class Settings:
     #: Every this many served queries on an exit, its Google cookies replace
     #: the cookie set in use, so the sets stay as fresh as the exits serving
     #: them and need no warm-up of their own. Without `donors` the first
-    #: renewal turns warm-ups off: later exits start from it. 0 never renews,
-    #: and brings back `clones`.
+    #: renewal turns warm-ups off: later exits start from it. 0 never renews.
     renew_donors_every: int = RENEW_EVERY
     #: Directory each renewed set is written to, as `donor_<n>.json`, for the
     #: next run's `donors`.
@@ -340,31 +197,12 @@ class Settings:
                 raise ValueError(f"{name} must be at least 1")
         if not 0 <= self.spare <= MAX_SPARES:
             raise ValueError(f"spare must be between 0 and {MAX_SPARES}")
-        if not 0 <= self.clones <= MAX_CLONES:
-            raise ValueError(f"clones must be between 0 and {MAX_CLONES}")
-        if self.clone_max_age <= 0:
-            raise ValueError("clone_max_age must be positive")
         if self.restart_every < 0:
             raise ValueError("restart_every must be 0 or more")
         if self.links is not None and self.links < 0:
             raise ValueError("links must be 0 or more")
         if self.renew_donors_every < 0:
             raise ValueError("renew_donors_every must be 0 or more")
-        if self.clones and (self.donors or self.renew_donors_every):
-            # Exits start from cookie sets instead of copies of a served profile,
-            # so an explicit clones value would be dropped without a word.
-            raise ValueError(
-                "clones needs renew_donors_every=0 and no donors: cookie sets "
-                "replace copies of a served profile"
-            )
-        if self.clone_refusals < 1:
-            raise ValueError("clone_refusals must be at least 1")
-        if self.clone_refusals > 1 and self.clone_refusals >= self.breaker:
-            raise ValueError("clone_refusals must be below breaker, which would stop the run first")
-        if self.input not in browser.INPUT_MODES:
-            raise ValueError(f"input must be one of {', '.join(browser.INPUT_MODES)}")
-        if self.direct not in DIRECT_MODES:
-            raise ValueError(f"direct must be one of {', '.join(DIRECT_MODES)}")
         for name in ("gap_seconds", "dwell_seconds", "settle_seconds"):
             low, high = getattr(self, name)
             if not 0 <= low <= high:
@@ -392,331 +230,6 @@ def filter_params(s: Settings) -> dict[str, str]:
     if s.location:
         shown["location"] = s.location
     return shown
-
-
-@dataclass
-class Template:
-    """A served identity's browser profile, kept on disk to start copies from."""
-
-    path: str
-    made_at: float
-    left: int
-    generation: int = 0
-    #: Whether the folder carries the HTTP cache.
-    cache: bool = False
-
-
-class Templates:
-    """The served cookie jar new exits start from, one at a time.
-
-    In a pool every worker shares one: any worker's served exit can leave it,
-    any worker can start copies from it, and `refusals` copies refused on their
-    first query in a row end it for all of them. Copying from it and dropping it hold the same lock,
-    so no worker copies a folder another one is deleting.
-    """
-
-    def __init__(self, copies: int, max_age: float, refusals: int = 1) -> None:
-        self.copies = copies
-        self.max_age = max_age
-        self.refusals = refusals
-        self._refused = 0
-        self._lock = threading.Lock()
-        self._current: Template | None = None
-        self._making = False
-        self._generation = 0
-        self._cache_refused = 0
-        #: Set for the rest of the run once CACHE_REFUSALS copies carrying the
-        #: cache were refused on their first query.
-        self.cache_off = False
-
-    def wanted(self) -> bool:
-        """Whether a served exit should leave a template now."""
-        with self._lock:
-            return bool(self.copies) and self._current is None and not self._making
-
-    def present(self) -> bool:
-        with self._lock:
-            return self._current is not None
-
-    def claim(self) -> bool:
-        """Reserve the making of the next template; False if someone else has."""
-        with self._lock:
-            if not self.copies or self._current is not None or self._making:
-                return False
-            self._making = True
-            return True
-
-    def put(self, path: str, cache: bool = False) -> None:
-        with self._lock:
-            self._making = False
-            self._generation += 1
-            self._refused = 0
-            self._current = Template(path, time.monotonic(), self.copies, self._generation, cache)
-
-    def renew(self, path: str, cache: bool) -> bool:
-        """Replace the template with a newer copy of a served profile, unless
-        another one is being made right now. The old folder goes; copies
-        already made from it carry on."""
-        with self._lock:
-            if not self.copies or self._making:
-                return False
-            old, self._current = self._current, None
-            if old is not None:
-                shutil.rmtree(old.path, ignore_errors=True)
-            self._generation += 1
-            self._refused = 0
-            self._current = Template(path, time.monotonic(), self.copies, self._generation, cache)
-            return True
-
-    def abort(self) -> None:
-        with self._lock:
-            self._making = False
-
-    def checkout(self, emit: Callable[[dict], None]) -> tuple[str, int, bool] | None:
-        """A new profile copied from the template, the template's generation and
-        whether the copy carries the cache; None when there is no template left."""
-        with self._lock:
-            t = self._current
-            if t is None:
-                return None
-            if t.left <= 0:
-                self._drop(t, "all copies used", emit)
-                return None
-            if time.monotonic() - t.made_at > self.max_age:
-                self._drop(t, "too old", emit)
-                return None
-            t.left -= 1
-            profile = tempfile.mkdtemp(prefix="gbs-clone-")
-            cache = t.cache and not self.cache_off
-            try:
-                _copy_profile(t.path, profile, cache=cache)
-            except BaseException:
-                shutil.rmtree(profile, ignore_errors=True)
-                raise
-            return profile, t.generation, cache
-
-    def copy_served(self, generation: int) -> None:
-        """A copy of this template was served on its first query."""
-        with self._lock:
-            t = self._current
-            if t is not None and t.generation == generation:
-                self._refused = 0
-
-    def copy_refused(
-        self, generation: int, emit: Callable[[dict], None], cache: bool = False
-    ) -> None:
-        """A copy of this template was refused on its first query; the
-        template goes after `refusals` of those in a row. A refused copy that
-        carried the cache counts toward turning the cache off even when the
-        template has been renewed since it was made."""
-        with self._lock:
-            if cache and not self.cache_off:
-                self._cache_refused += 1
-                if self._cache_refused >= CACHE_REFUSALS:
-                    self.cache_off = True
-                    emit({"event": "clone_cache_off", "refused": self._cache_refused})
-            t = self._current
-            if t is None or t.generation != generation:
-                return
-            self._refused += 1
-            if self._refused >= self.refusals:
-                reason = (
-                    "a copy was refused on its first query"
-                    if self.refusals == 1
-                    else f"{self._refused} copies in a row were refused on their first query"
-                )
-                self._drop(t, reason, emit)
-
-    def drop(
-        self, reason: str, emit: Callable[[dict], None], generation: int | None = None
-    ) -> None:
-        """Drop the template; with `generation`, only if it is still that one."""
-        with self._lock:
-            t = self._current
-            if t is not None and (generation is None or t.generation == generation):
-                self._drop(t, reason, emit)
-
-    def _drop(self, t: Template, reason: str, emit: Callable[[dict], None]) -> None:
-        self._current = None
-        shutil.rmtree(t.path, ignore_errors=True)
-        emit({"event": "template_dropped", "reason": reason, "unused": t.left})
-
-
-class Donors:
-    """The cookie sets new exits start from, used one at a time, moving on to
-    the next after DONOR_REFUSALS first queries refused in a row. Once every
-    set has been refused that way with nothing served in between, there is no
-    set in use and new exits warm up again, until a served exit renews a set
-    or a set is served. One instance serves every worker of a run (see `Pool`).
-
-    Each slot carries a generation, bumped when a renewal replaces its set, so
-    an exit started from the set a slot held before does not count against
-    the set it holds now."""
-
-    def __init__(
-        self,
-        sets: tuple[tuple[dict, ...], ...],
-        out: str | None = None,
-        slots: int = DONOR_SLOTS,
-        files: tuple[str, ...] = (),
-        build: str | None = None,
-    ) -> None:
-        self.sets = list(sets)
-        self.out = out
-        self.build = build
-        self.slots = max(slots, 1)
-        #: The file in `out` each slot writes to; see `Settings.donor_files`.
-        self._files = list(files)[: len(self.sets)]
-        self._generation = [0] * len(self.sets)
-        #: The exit each slot was last renewed from; None for a set given up front.
-        self._source: list[str | None] = [None] * len(self.sets)
-        #: When each slot was last renewed, in renewals; the least recent one is
-        #: overwritten once all slots are filled. Sets given up front come newest
-        #: first, so they start ranked that way.
-        self._renewed = list(range(len(self.sets), 0, -1))
-        self._clock = len(self.sets)
-        self._at = 0
-        self._refused = 0
-        #: Sets refused DONOR_REFUSALS times in a row since a set was last
-        #: served or renewed; at len(sets) there is no set in use.
-        self._spent = 0
-        self._lock = threading.Lock()
-
-    def current(self) -> tuple[int, int, tuple[dict, ...]] | None:
-        """The slot in use, its generation and its set; None without sets or
-        once every set has been refused."""
-        with self._lock:
-            if not self.sets or self._spent >= len(self.sets):
-                return None
-            return self._at, self._generation[self._at], self.sets[self._at]
-
-    def served(self, index: int, generation: int) -> None:
-        with self._lock:
-            if (index, generation) == (self._at, self._generation[index]):
-                self._refused = 0
-                self._spent = 0
-
-    def refused(self, index: int, generation: int, emit: Callable[[dict], None]) -> str:
-        """Count a first query refused on a set: "stale" for an exit from a set
-        already left behind or replaced, which is not counted; "spent" when
-        this leaves no set in use, so new exits warm up again; else "counted"."""
-        with self._lock:
-            if self._spent >= len(self.sets):
-                return "stale"  # already out of sets
-            if (index, generation) != (self._at, self._generation[index]):
-                return "stale"
-            self._refused += 1
-            if self._refused < DONOR_REFUSALS:
-                return "counted"
-            self._refused = 0
-            self._spent += 1
-            if self._spent >= len(self.sets):
-                emit(
-                    {
-                        "event": "donors_spent",
-                        "sets": len(self.sets),
-                        "after_refusals": DONOR_REFUSALS,
-                    }
-                )
-                return "spent"
-            self._at = (self._at + 1) % len(self.sets)
-            emit({"event": "donor_switched", "to": self._at, "after_refusals": DONOR_REFUSALS})
-            return "counted"
-
-    def renew(self, cookies: tuple[dict, ...], source: str, emit: Callable[[dict], None]) -> None:
-        """Take fresher cookies from a served exit as the set in use. An exit
-        renewing again replaces its own set; otherwise they go into a free
-        slot, or over the oldest set once `slots` are filled. A refused set
-        then hands over to the next slot, a recent set from another exit."""
-        if not any(c.get("name") == "NID" and c.get("value") for c in cookies):
-            # Not a set Google's trust rides on, and `load_cookies` would
-            # refuse it as written out for the next run.
-            return
-        with self._lock:
-            if source in self._source:
-                at = self._source.index(source)
-                self.sets[at] = cookies
-            elif len(self.sets) < self.slots:
-                self.sets.append(cookies)
-                self._generation.append(0)
-                self._source.append(None)
-                self._renewed.append(0)
-                at = len(self.sets) - 1
-            else:
-                at = min(range(len(self.sets)), key=self._renewed.__getitem__)
-                self.sets[at] = cookies
-            self._clock += 1
-            self._renewed[at] = self._clock
-            self._generation[at] += 1
-            self._source[at] = source
-            self._at = at
-            self._refused = 0
-            self._spent = 0
-            # Written under the lock: workers renewing at once would otherwise
-            # race on the slot's file.
-            error = self._write(at, cookies) if self.out else None
-        emit({"event": "donor_renewed", "set": at, "cookies": len(cookies)})
-        if error:
-            emit({"event": "donor_write_failed", "set": at, "error": error})
-
-    def _free_name(self) -> str:
-        """A `donor_<n>.json` name for a new slot. Not one of this run's, and
-        not a file in `out` that may still be worth something - a set of
-        another browser build, a broken or unreadable file: only a set older
-        than KEEP_HOURS is written over."""
-        taken = set(self._files)
-        now = time.time()
-        n = 0
-        while True:
-            name = f"donor_{n}.json"
-            n += 1
-            if name in taken:
-                continue
-            path = os.path.join(self.out, name)
-            if not os.path.exists(path):
-                return name
-            if not os.path.isfile(path):
-                continue  # a FIFO or device: opening it could block
-            try:
-                with open(path, encoding="utf-8") as fh:
-                    written = json.load(fh).get("t")
-                if (
-                    isinstance(written, (int, float))
-                    and not isinstance(written, bool)
-                    and 0 <= now - written
-                    and now - written > KEEP_HOURS * 3600
-                ):
-                    return name  # stale: nothing reads it any more
-            except (OSError, ValueError, AttributeError, OverflowError):
-                pass  # unreadable or broken: left for a person to look at
-
-    def _write(self, at: int, cookies: tuple[dict, ...]) -> str | None:
-        """Write a set for the next run's `donors`, readable by its owner only;
-        the error, if the write failed - the set in memory is still used."""
-        assert self.out is not None
-        while len(self._files) <= at:
-            self._files.append(self._free_name())
-        path = os.path.join(self.out, self._files[at])
-        tmp = None
-        try:
-            os.makedirs(self.out, exist_ok=True)
-            # A new file of its own, created owner-only, then moved into place:
-            # whatever sat at the path before, the result is owner-only.
-            fd, tmp = tempfile.mkstemp(prefix=f".donor_{at}.", suffix=".tmp", dir=self.out)
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                record = {"t": time.time(), "cookies": list(cookies)}
-                if self.build is not None:
-                    record["browser"] = self.build
-                json.dump(record, fh)
-            os.replace(tmp, path)
-            tmp = None
-        except OSError as exc:
-            return describe_error(exc)
-        finally:
-            if tmp is not None:
-                with contextlib.suppress(OSError):
-                    os.remove(tmp)
-        return None
 
 
 class Breaker:
@@ -762,12 +275,6 @@ class Identity:
     consent_dismissed: bool = False
     warm_seconds: float = 0.0
     ready_at: float = 0.0
-    #: Started from a copy of another identity's profile, not warmed itself.
-    clone: bool = False
-    #: The generation of the template a copy was started from.
-    template: int | None = None
-    #: Whether a copy started with the template's cache.
-    clone_cache: bool = False
     #: Index of the `Settings.donors` set it started with instead of a warm-up,
     #: and that slot's generation then.
     donor: int | None = None
@@ -820,7 +327,6 @@ class Stats:
     """What a run cost, counted across every identity including refused ones."""
 
     identities: int = 0
-    clones: int = 0
     pages_served: int = 0
     queries_failed: int = 0
     exits_refused: int = 0
@@ -848,7 +354,6 @@ class Stats:
             _add_hosts(by_host, {f"{h} (links)": n for h, n in self._links.hosts().items()})
         out: dict[str, Any] = {
             "identities": self.identities,
-            "clones": self.clones,
             "pages_served": self.pages_served,
             "queries_failed": self.queries_failed,
             "exits_refused": self.exits_refused,
@@ -872,98 +377,6 @@ class Stats:
         return out
 
 
-def _fill_links(
-    resolver,
-    record: dict[str, Any],
-    page: str = "",
-    client=None,
-    limit: int | None = None,
-    failed: Callable[..., None] | None = None,
-) -> None:
-    """A record's links: on the exit its page came from, through each result's
-    ping URL, then from the resolver's own exit for whatever is left. With
-    `limit`, only the first that many organic results are asked. A step that
-    raises is reported to `failed(step=, error=)`; the links it did not reach
-    stay unresolved."""
-    mark = time.monotonic()
-    results = record.get("organic_results") or []
-    if limit is not None:
-        results = results[:limit]
-
-    def report(step: str, exc: Exception) -> None:
-        if failed is not None:
-            failed(step=step, error=describe_error(exc))
-
-    if client is not None:
-        try:
-            resolver.fill_from_pings(results, page, client.get)
-        except Exception as exc:  # whatever is left goes to the /goto resolver below
-            report("pings", exc)
-        finally:
-            client.close()
-    try:
-        resolver.fill(results)
-    except Exception as exc:
-        report("goto", exc)
-    with getattr(resolver, "lock", None) or contextlib.nullcontext():
-        timings = record["search_metadata"].setdefault("timings", {})
-        timings["links"] = round(time.monotonic() - mark, 2)
-
-
-class PendingLinks:
-    """A query's records, read, while their links go on resolving on the link
-    threads.
-
-    `wait()` blocks until every link is in or a deadline passes; `snapshot()`
-    is the records as they stand, safe to serialize while links are still
-    being written into them: a copy, made under the resolver's lock, with
-    `search_metadata.links_pending` on each record whose links are not all in.
-    `limit` is the number of organic results whose links were asked (None: all).
-    """
-
-    def __init__(
-        self,
-        records: list[dict[str, Any]],
-        jobs: dict[int, Future] | None = None,
-        lock: Any = None,
-        limit: int | None = None,
-    ) -> None:
-        self.records = records
-        #: Index into `records` -> the job filling that record's links.
-        self._jobs = jobs or {}
-        self.lock = lock or threading.Lock()
-        self.limit = limit
-
-    def done(self) -> bool:
-        return all(job.done() for job in self._jobs.values())
-
-    def wait(self, timeout: float | None = None) -> bool:
-        """True once every link is in, False if `timeout` seconds passed first."""
-        if not self._jobs:
-            return True
-        finished, _ = wait_futures(list(self._jobs.values()), timeout=timeout)
-        return len(finished) == len(self._jobs)
-
-    def snapshot(self) -> list[dict[str, Any]]:
-        if self.done():
-            return self.records
-        with self.lock:
-            out = copy.deepcopy(self.records)
-            for index, job in self._jobs.items():
-                if not job.done():
-                    pending = _unresolved(out[index], self.limit)
-                    out[index]["search_metadata"]["links_pending"] = pending
-        return out
-
-
-def _unresolved(record: dict[str, Any], limit: int | None = None) -> int:
-    """Results among the first `limit` (all with None) still waiting for a link."""
-    results = (record.get("organic_results") or [])[:limit]
-    return sum(
-        1 for r in results if r.get("link") is None and "/goto?" in (r.get("redirect_link") or "")
-    )
-
-
 def _by_size(hosts: dict[str, int]) -> dict[str, int]:
     return dict(sorted(hosts.items(), key=lambda item: -item[1]))
 
@@ -984,7 +397,7 @@ class Pinned:
     """
 
     def __init__(self, make: Callable[[], Any]) -> None:
-        self._thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="gbs-identity")
+        self._thread = ThreadPoolExecutor(max_workers=1, thread_name_prefix="serpmaven-identity")
         try:
             self.session = self._call(make)
         except BaseException:
@@ -1001,8 +414,8 @@ class Pinned:
     def visit(self, url: str, dwell_seconds: float) -> bool:
         return self._call(self.session.visit, url, dwell_seconds)
 
-    def search(self, query: str, direct: bool = False, **locale: str) -> Any:
-        return self._call(lambda: self.session.search(query, direct, **locale))
+    def search(self, query: str, **locale: str) -> Any:
+        return self._call(lambda: self.session.search(query, **locale))
 
     def next_page(self) -> Any:
         return self._call(self.session.next_page)
@@ -1076,10 +489,6 @@ class Scraper:
         self._spares: deque[Future] = deque()
         self._warmer: ThreadPoolExecutor | None = None
         self._cancel = threading.Event()
-        self._templates = Templates(
-            self.settings.clones, self.settings.clone_max_age, self.settings.clone_refusals
-        )
-        self._owns_templates = True
         self._breaker = Breaker(self.settings.breaker)
         self._donors = Donors(
             self.settings.donors,
@@ -1094,20 +503,16 @@ class Scraper:
     def share(
         self,
         breaker: Breaker,
-        templates: Templates,
         headers: Headers | None = None,
         donors: Donors | None = None,
     ) -> None:
-        """Use a breaker, a template, the hybrid's request headers and the
-        cookie sets that other scrapers use too (see `Pool`). The shared
-        template is left for its owner to drop when this one closes."""
+        """Use a breaker, the hybrid's request headers and the cookie sets that
+        other scrapers use too (see `Pool`)."""
         self._breaker = breaker
-        self._templates = templates
         if headers is not None:
             self._headers = headers
         if donors is not None:
             self._donors = donors
-        self._owns_templates = False
 
     # -- public --------------------------------------------------------------
 
@@ -1156,14 +561,14 @@ class Scraper:
     ) -> list[dict[str, Any]]:
         """One query, keeping the identity open for the next call (serve, MCP).
 
-        With `settle=False` the upkeep a served query leaves behind - a template
-        copy, a scheduled restart, retiring a capped exit - waits for `settle()`,
-        so a server can answer first. A template copy closes and reopens the
-        browser, which can take longer than the search itself.
+        With `settle=False` the upkeep a served query leaves behind - a scheduled
+        restart, retiring a capped exit - waits for `settle()`, so a server can
+        answer first; a due renewal of the cookie set is done before the answer.
+        A restart closes and reopens the browser, which can take longer than the
+        search itself.
 
-        `hl` and `gl` override the settings for this query; its results page is
-        then opened directly whatever `direct` says. `links` asks the links of
-        the first that many organic results only (0: none).
+        `hl` and `gl` override the settings for this query. `links` asks the
+        links of the first that many organic results only (0: none).
         """
         pending = self.start_search(query, settle=settle, hl=hl, gl=gl, links=links)
         return [self._finish(r) for r in pending.records]
@@ -1276,8 +681,6 @@ class Scraper:
         if self._identity is not None:
             self._retire("run finished")
         self._discard_spares()
-        if self._owns_templates:
-            self._templates.drop("run finished", self._emit)
         if self._link_pool is not None:
             self._link_pool.shutdown(wait=True)
             self._link_pool = None
@@ -1296,7 +699,7 @@ class Scraper:
 
     # -- one query -----------------------------------------------------------
 
-    def _query(  # noqa: C901
+    def _query(
         self, query: str, more: bool = True, settle: bool = True
     ) -> Iterator[dict[str, Any]]:
         s = self.settings
@@ -1307,13 +710,7 @@ class Scraper:
             if identity is None:
                 last_error = "exit unreachable: no warm-up page arrived"
                 continue
-            if identity.queries:
-                # The gap is time since the last page, not a wait added to it:
-                # a server whose callers pause on their own has waited already.
-                idle = time.monotonic() - identity.last_page_at
-                rest = self._rng.uniform(*s.gap_seconds) - idle
-                if rest > 0:
-                    self._sleep(rest)
+            self._rest_before(identity)
             started, before = time.monotonic(), identity.open_window()
             try:
                 fetched = self._search(identity, query)
@@ -1331,64 +728,16 @@ class Scraper:
             if verdict.served:
                 record = self._served(query, 1, fetched, verdict, identity, started, before, saved)
                 if self._poisoned(identity, query, record):
-                    # Results for other queries than the one asked: Google's
-                    # answer to some automated traffic. Not a page to return.
-                    self._finish(record)
-                    self.stats.pages_served -= 1
-                    if record["search_metadata"]["fetched_with"] == "http":
-                        self.stats.pages_http -= 1
-                    self.stats.exits_poisoned += 1
+                    self._drop_poisoned(record)
                     last_verdict, last_error = None, "results unrelated to the query"
-                    self._retire("poisoned")
-                    self._count_failure()
                     continue
-                self._breaker.served()
-                if identity.clone and identity.queries == 1:
-                    self._templates.copy_served(identity.template)
-                if identity.donor is not None and identity.queries == 1:
-                    self._donors.served(identity.donor, identity.donor_generation)
-                identity.served_queries += 1
-                every = s.renew_donors_every
-                if every and identity.served_queries % every == 0:
-                    self._renew_donor(identity)
-                if more:
-                    self._top_up()
+                self._count_served(identity, more)
                 yield record
                 yield from self._more_pages(query, identity)
-                if self._donors.current() is not None and getattr(
-                    identity.session, "http_off", False
-                ):
-                    # Every further page here would come from the browser, at
-                    # several times the traffic; a new exit from a cookie set
-                    # costs next to nothing and gets the HTTP side back.
-                    self._retire("http side off")
-                    return
-                if settle:
-                    self._upkeep(identity, more)
-                else:
-                    self._unsettled = (identity, more)
+                self._after_query(identity, more, settle)
                 return
-            if identity.clone and identity.queries == 1 and verdict.refused:
-                # Copies are refused together with the profile they came from.
-                self._templates.copy_refused(identity.template, self._emit, identity.clone_cache)
-            donor = None
-            if identity.donor is not None and identity.queries == 1 and verdict.refused:
-                donor = self._donors.refused(identity.donor, identity.donor_generation, self._emit)
             last_verdict, last_error = verdict, None
-            self.stats.exits_refused += verdict.refused
-            self._retire(verdict.kind)
-            if donor == "spent":
-                # Every cookie set refused: new exits warm up again, and the
-                # breaker counts the warm-ups from zero.
-                self._breaker.reset()
-            elif donor is None:
-                # An exit from a cookie set costs next to nothing, and the
-                # sets' own limit (DONOR_REFUSALS each) bounds how many are
-                # tried, as do the workers for exits already started from a
-                # set another worker has since left ("stale"); counting them
-                # too would trip the breaker before every set had been tried
-                # and the warm-ups reached.
-                self._count_failure()
+            self._drop_refused(identity, verdict)
         self.stats.queries_failed += 1
         reason = last_verdict.reason if last_verdict else "unknown"
         yield build_record(
@@ -1404,9 +753,76 @@ class Scraper:
             error=last_error or f"refused on {s.max_exits_per_query} exits: {reason}",
         )
 
+    def _rest_before(self, identity: Identity) -> None:
+        """Wait out the gap between pages on a held exit. The gap is time since
+        the last page, not a wait added to it: a server whose callers pause on
+        their own has waited already."""
+        if not identity.queries:
+            return
+        idle = time.monotonic() - identity.last_page_at
+        rest = self._rng.uniform(*self.settings.gap_seconds) - idle
+        if rest > 0:
+            self._sleep(rest)
+
+    def _drop_poisoned(self, record: dict[str, Any]) -> None:
+        """Results for other queries than the one asked: Google's answer to some
+        automated traffic. The page is not returned and the exit is retired."""
+        self._finish(record)
+        self.stats.pages_served -= 1
+        if record["search_metadata"]["fetched_with"] == "http":
+            self.stats.pages_http -= 1
+        self.stats.exits_poisoned += 1
+        self._retire("poisoned")
+        self._count_failure()
+
+    def _count_served(self, identity: Identity, more: bool) -> None:
+        """A query's first page was served on `identity`."""
+        self._breaker.served()
+        if identity.donor is not None and identity.queries == 1:
+            self._donors.served(identity.donor, identity.donor_generation)
+        identity.served_queries += 1
+        every = self.settings.renew_donors_every
+        if every and identity.served_queries % every == 0:
+            self._renew_donor(identity)
+        if more:
+            self._top_up()
+
+    def _after_query(self, identity: Identity, more: bool, settle: bool) -> None:
+        """What a served query leaves: the exit retired when its HTTP side gave
+        up, or the upkeep, now or when the caller settles."""
+        if self._donors.current() is not None and getattr(identity.session, "http_off", False):
+            # Every further page here would come from the browser, at several
+            # times the traffic; a new exit from a cookie set costs next to
+            # nothing and gets the HTTP side back.
+            self._retire("http side off")
+            return
+        if settle:
+            self._upkeep(identity, more)
+        else:
+            self._unsettled = (identity, more)
+
+    def _drop_refused(self, identity: Identity, verdict: Verdict) -> None:
+        """Google refused `identity` (or it answered with no page): retire it and
+        count the refusal against its cookie set or the breaker."""
+        donor = None
+        if identity.donor is not None and identity.queries == 1 and verdict.refused:
+            donor = self._donors.refused(identity.donor, identity.donor_generation, self._emit)
+        self.stats.exits_refused += verdict.refused
+        self._retire(verdict.kind)
+        if donor == "spent":
+            # Every cookie set refused: new exits warm up again, and the
+            # breaker counts the warm-ups from zero.
+            self._breaker.reset()
+        elif donor is None:
+            # An exit from a cookie set costs next to nothing, and the sets'
+            # own limit (DONOR_REFUSALS each) bounds how many are tried, as do
+            # the workers for exits already started from a set another worker
+            # has since left ("stale"); counting them too would trip the
+            # breaker before every set had been tried and the warm-ups reached.
+            self._count_failure()
+
     def _search(self, identity: Identity, query: str):
-        """Search on this identity, once more from Google's front page if the
-        browser fails.
+        """Search on this identity, once more if the browser fails.
 
         A browser error is not Google's answer: a click that timed out under an
         overlay says nothing about the exit. Retiring on it throws away a
@@ -1417,12 +833,8 @@ class Scraper:
         So are running out of memory and a crashed or closed browser: a second
         search on it fails again or hangs, so the exit is retired instead.
         """
-        mode = self.settings.direct
-        direct = mode == "all" or (mode == "follow-ups" and identity.queries > 0)
         try:
-            if self._locale:
-                return identity.session.search(query, direct=True, **self._locale)
-            return identity.session.search(query, direct=direct)
+            return identity.session.search(query, **self._locale)
         except Exception as exc:
             if (
                 isinstance(exc, MemoryError)
@@ -1431,10 +843,7 @@ class Scraper:
             ):
                 raise
             self._event("search_retry", identity, error=describe_error(exc))
-            if mode == "all" or self._locale:
-                return identity.session.search(query, direct=True, **self._locale)
-            identity.session.visit(browser.HOME_URL, 0)
-            return identity.session.search(query)
+            return identity.session.search(query, **self._locale)
 
     def _renew_donor(self, identity: Identity) -> None:
         try:
@@ -1447,8 +856,6 @@ class Scraper:
     def _upkeep(self, identity: Identity, more: bool) -> None:
         """What a served query leaves to do once its pages are out."""
         s = self.settings
-        if s.stop_after_read and self._identity is identity:
-            self._leave_page(identity)
         capped = identity.queries >= s.max_queries_per_exit
         if more and not capped and self._identity is identity and self._wants_restart(identity):
             self._restart(identity)
@@ -1460,8 +867,6 @@ class Scraper:
             and identity.browser_pages - identity.browser_start >= s.restart_every
         ):
             self._restart(identity)
-        if self._identity is identity and more and self._wants_template(identity):
-            self._take_template(identity, reopen=not capped)
         if self._identity is identity and capped:
             self._retire("query cap reached")
 
@@ -1559,7 +964,9 @@ class Scraper:
         limit = self._link_limit if self._link_limit is not None else self.settings.links
         if resolver is not None and limit != 0:
             if self._link_pool is None:
-                self._link_pool = ThreadPoolExecutor(LINK_WORKERS, thread_name_prefix="gbs-links")
+                self._link_pool = ThreadPoolExecutor(
+                    LINK_WORKERS, thread_name_prefix="serpmaven-links"
+                )
             make = getattr(identity.session, "link_client", None)
             client = make() if make else None
             failed = functools.partial(
@@ -1602,22 +1009,15 @@ class Scraper:
 
     def _current_identity(self) -> Identity | None:
         if self._identity is None:
-            copy = self._templates.checkout(self._emit)
-            if copy is not None:
-                self._identity = self._adopt(self._clone(*copy), clone=True)
-            elif self._spares:
+            if self._spares:
                 self._identity = self._take_spare()
             else:
                 self._identity = self._mint()
         return self._identity
 
-    # -- copies of a served profile ------------------------------------------
-
     def _wants_restart(self, identity: Identity) -> bool:
         """The hybrid reads Chromium's request headers from a NetLog, which is
         complete only once the browser is closed."""
-        if self._wants_template(identity):
-            return False  # the template copy closes the browser anyway
         check = getattr(identity.session, "needs_restart", None)
         return bool(check and check())
 
@@ -1627,89 +1027,6 @@ class Scraper:
         if unrelated is not None:
             identity.low_relevance.append(unrelated)
         return sum(identity.low_relevance) >= quality.POISON_HITS
-
-    def _wants_template(self, identity: Identity) -> bool:
-        return not identity.clone and self._templates.wanted()
-
-    def _take_template(self, identity: Identity, reopen: bool = True) -> None:
-        """Copy a served identity's cookie jar, then carry on with it.
-
-        The browser is closed for the copy: a live profile's cookie database is
-        mid-write. Unless the identity is about to be retired, it is reopened
-        on the same sticky session.
-        """
-        s = self.settings
-        if not self._templates.claim():
-            return  # another worker is leaving one right now
-        dest = None
-        try:
-            # Inside the try: a claimed template that is neither put nor
-            # aborted would keep every worker from making one again.
-            dest = tempfile.mkdtemp(prefix="gbs-template-")
-            source = identity.session.suspend()
-            cache = s.clone_cache and not self._templates.cache_off
-            _copy_jar(source, dest, cache=cache)
-            if reopen:
-                identity.session.resume()
-        except Exception as exc:
-            if dest is not None:
-                shutil.rmtree(dest, ignore_errors=True)
-            self._templates.abort()
-            self._event("template_failed", identity, error=describe_error(exc))
-            self._retire(f"error: {describe_error(exc)}")
-            return
-        self._templates.put(dest, cache)
-        self._event("template", identity, copies=s.clones, cache=cache)
-        if reopen:
-            self._sleep(self._rng.uniform(*s.settle_seconds))
-
-    def _clone(self, profile: str, generation: int, cache: bool = False) -> Identity:
-        """A new sticky session started from a profile copied off the template."""
-        s = self.settings
-        session_id = new_session_id()
-        upstream = self.proxy.for_session(session_id) if self.proxy is not None else None
-        relay, browser_proxy = self._relay_for(upstream)
-        started = time.monotonic()
-        session = self._hybrid(
-            self._factory(
-                browser_proxy,
-                headless=s.headless,
-                channel=s.channel,
-                timezone_id=s.timezone_id,
-                browser_args=s.browser_args,
-                rng=self._rng,
-                profile_dir=profile,
-                input_mode=s.input,
-                hl=s.hl,
-                gl=s.gl,
-                params=self._params,
-            ),
-            relay,
-            browser_proxy,
-        )
-        try:
-            session.__enter__()
-        except Exception:
-            shutil.rmtree(profile, ignore_errors=True)
-            if relay is not None:
-                relay.stop()
-            raise
-        self._sleep(self._rng.uniform(*s.settle_seconds))
-        self.stats.clones += 1
-        return Identity(
-            session_id,
-            session,
-            relay,
-            0,
-            0,
-            0,
-            warm_seconds=round(time.monotonic() - started, 1),
-            ready_at=time.monotonic(),
-            warm_hosts=relay.hosts() if relay is not None else {},
-            clone=True,
-            template=generation,
-            clone_cache=cache,
-        )
 
     def _mint(self) -> Identity | None:
         return self._adopt(self._warm(pinned=False))
@@ -1748,8 +1065,6 @@ class Scraper:
                     channel=s.channel,
                     timezone_id=s.timezone_id,
                     browser_args=s.browser_args,
-                    rng=self._rng,
-                    input_mode=s.input,
                     hl=s.hl,
                     gl=s.gl,
                     params=self._params,
@@ -1872,12 +1187,11 @@ class Scraper:
 
     def _top_up(self) -> None:
         """Start warming spares in the background, up to `settings.spare`."""
-        if not self.settings.spare or self._templates.present():
-            # A copy of the template replaces a retired exit in seconds.
+        if not self.settings.spare:
             return
         if self._warmer is None:
             self._warmer = ThreadPoolExecutor(
-                max_workers=self.settings.spare, thread_name_prefix="gbs-warm"
+                max_workers=self.settings.spare, thread_name_prefix="serpmaven-warm"
             )
         while len(self._spares) < self.settings.spare:
             self._spares.append(self._warmer.submit(self._warm, True))
@@ -1920,42 +1234,14 @@ class Scraper:
         """Close the browser and open it again on the same profile and exit."""
         identity.browser_start = identity.browser_pages
         try:
-            source = identity.session.suspend()
-            renewed = self._renew_template(identity, source)
+            identity.session.suspend()
             identity.session.resume()
         except Exception as exc:
             self._event("restart_failed", identity, error=describe_error(exc))
             self._retire(f"error: {describe_error(exc)}")
             return
-        self._event("restart", identity, queries=identity.queries, template=renewed)
+        self._event("restart", identity, queries=identity.queries)
         self._sleep(self._rng.uniform(*self.settings.settle_seconds))
-
-    def _renew_template(self, identity: Identity, source: str) -> bool:
-        """While the browser is closed for a restart, leave its profile as the
-        new template: the cookies are fresh and the cache is warm, where a
-        template taken on an exit's first query has an almost empty cache."""
-        s = self.settings
-        if not s.clones or not source:
-            return False
-        cache = s.clone_cache and not self._templates.cache_off
-        dest = tempfile.mkdtemp(prefix="gbs-template-")
-        try:
-            _copy_jar(source, dest, cache=cache)
-        except Exception as exc:
-            shutil.rmtree(dest, ignore_errors=True)
-            self._event("template_failed", identity, error=describe_error(exc))
-            return False
-        if not self._templates.renew(dest, cache):
-            shutil.rmtree(dest, ignore_errors=True)
-            return False
-        self._event("template", identity, copies=s.clones, cache=cache, renewed=True)
-        return True
-
-    def _leave_page(self, identity: Identity) -> None:
-        try:
-            identity.session.blank()
-        except Exception as exc:
-            self._event("blank_failed", identity, error=describe_error(exc))
 
     def _retire(self, reason: str) -> None:
         identity, self._identity = self._identity, None
