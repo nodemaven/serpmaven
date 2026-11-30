@@ -1027,7 +1027,12 @@ def _cleanup_subuser(proxy, keep: bool) -> None:
 
 
 def _parse(args) -> int:
-    page = args.file.read_text(encoding="utf-8", errors="replace")
+    raw = args.file.read_bytes()
+    if raw[:2] == bytes((0x1F, 0x8B)):  # gzip, as --save-html writes pages
+        import gzip
+
+        raw = gzip.decompress(raw)
+    page = raw.decode("utf-8", errors="replace")
     verdict = classify("https://www.google.com/search", page)
     out = {"page_verdict": verdict.kind, "verdict_reason": verdict.reason}
     if verdict.served:

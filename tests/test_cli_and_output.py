@@ -62,6 +62,15 @@ def test_parse_command_reads_a_saved_page(tmp_path, capsys):
     assert len(out["organic_results"]) == 3
 
 
+def test_parse_command_reads_a_page_saved_by_save_html(tmp_path, capsys):
+    import gzip
+
+    saved = tmp_path / "0001_ok_q_p1.html.gz"
+    saved.write_bytes(gzip.compress(pages.results_page().encode("utf-8")))
+    assert cli.main(["parse", str(saved)]) == 0
+    assert len(json.loads(capsys.readouterr().out)["organic_results"]) == 3
+
+
 def test_parse_command_refuses_to_parse_a_refusal(tmp_path, capsys):
     saved = tmp_path / "sorry.html"
     saved.write_text(pages.SORRY_PAGE, encoding="utf-8")
