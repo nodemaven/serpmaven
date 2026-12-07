@@ -338,10 +338,11 @@ In PowerShell, call `curl.exe` (plain `curl` there is another command).
 
 1. Run `serpmaven serve --prewarm` where Open WebUI can reach it. In Docker, that is
    `--host 0.0.0.0` with `SERPMAVEN_API_KEY` set.
-2. In Open WebUI, **Admin Panel > Settings > Web Search**: engine **External**, URL
-   `http://<host>:8000/web-search`, API key the same `SERPMAVEN_API_KEY` (any text
-   when the server has none). The same as environment variables:
-   `WEB_SEARCH_ENGINE=external`, `EXTERNAL_WEB_SEARCH_URL`, `EXTERNAL_WEB_SEARCH_API_KEY`.
+2. In Open WebUI, **Admin Panel > Settings > Web Search**: turn **Web Search** on, engine
+   **External**, URL `http://<host>:8000/web-search`, API key the same `SERPMAVEN_API_KEY`
+   (any text when the server has none). The same as environment variables:
+   `ENABLE_WEB_SEARCH=true`, `WEB_SEARCH_ENGINE=external`, `EXTERNAL_WEB_SEARCH_URL`,
+   `EXTERNAL_WEB_SEARCH_API_KEY`.
 
 Up to 30 results a search. The server runs one search at a time, so set
 `WEB_SEARCH_CONCURRENT_REQUESTS=1` in Open WebUI.

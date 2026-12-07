@@ -263,7 +263,8 @@ def test_web_search_answers_a_plain_list_of_results(api, worker):
     assert status == 200
     assert body == [{"link": "https://a.example", "title": "T", "snippet": "S"}]
     assert worker.fake.calls == [("running shoes", 1)]
-    assert worker.fake.link_limits == [3]
+    # Links are asked per page, with two spare for results whose link fails.
+    assert worker.fake.link_limits == [5]
 
 
 def test_web_search_reads_as_many_pages_as_the_count_needs(api, worker):
@@ -271,7 +272,7 @@ def test_web_search_reads_as_many_pages_as_the_count_needs(api, worker):
     assert status == 200 and len(body) == 2
     assert post(api() + "/web-search", {"query": "y", "count": 500})[0] == 200
     assert worker.fake.calls == [("x", 2), ("y", 3)]
-    assert worker.fake.link_limits == [15, 30]
+    assert worker.fake.link_limits == [10, 10]
     assert worker.fake.settings.pages == 1
 
 
@@ -279,6 +280,7 @@ def test_web_search_reads_as_many_pages_as_the_count_needs(api, worker):
     "body",
     [
         b"not json",
+        b"[" * 50_000,
         b"[1]",
         {},
         {"query": "  "},

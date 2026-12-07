@@ -409,6 +409,7 @@ WEB_SEARCH_BODY_MAX = 64 * 1024
 WEB_SEARCH_COUNT_MAX = 30
 #: Organic results Google shows on one page, to turn a count into pages.
 RESULTS_PER_PAGE = 10
+WEB_SEARCH_SPARE_LINKS = 2
 
 
 class Routes:
@@ -450,7 +451,7 @@ class Routes:
         """The first `count` results as `{link, title, snippet}`, in one list."""
         try:
             request = json.loads(body or b"{}")
-        except ValueError:
+        except (ValueError, RecursionError):
             return 400, {"error": "the body must be JSON"}
         if not isinstance(request, dict):
             return 400, {"error": "the body must be a JSON object"}
@@ -466,7 +467,10 @@ class Routes:
         # error, so a count past the limit is cut to it rather than refused.
         count = min(count, WEB_SEARCH_COUNT_MAX)
         pages = min(self.max_pages, math.ceil(count / RESULTS_PER_PAGE))
-        status, answer = self.search({"q": query, "pages": str(pages), "links": str(count)})
+        # Links are asked per page; a few spare ones cover results whose link
+        # does not resolve, and a page never holds more than RESULTS_PER_PAGE.
+        links = min(RESULTS_PER_PAGE, count + WEB_SEARCH_SPARE_LINKS)
+        status, answer = self.search({"q": query, "pages": str(pages), "links": str(links)})
         if status != 200:
             return status, answer
         records = answer if isinstance(answer, list) else [answer]
