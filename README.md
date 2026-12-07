@@ -331,6 +331,21 @@ In PowerShell, call `curl.exe` (plain `curl` there is another command).
 - `async=true` answers at once with `search_metadata.id`; `GET /searches/<id>.json` answers `"status": "Processing"` until the search and its links are done, then the record. The newest 500 searches are kept there, each for up to an hour; up to 50 async searches wait for the browser at once, more are answered 429
 - Set `SERPMAVEN_API_KEY` to require a key; without one the server only listens on localhost
 
+### Web search in Open WebUI
+
+`POST /web-search` with `{"query": "...", "count": 5}` answers a plain list of
+`{"link", "title", "snippet"}`, the format Open WebUI takes from an external web search:
+
+1. Run `serpmaven serve --prewarm` where Open WebUI can reach it. In Docker, that is
+   `--host 0.0.0.0` with `SERPMAVEN_API_KEY` set.
+2. In Open WebUI, **Admin Panel > Settings > Web Search**: engine **External**, URL
+   `http://<host>:8000/web-search`, API key the same `SERPMAVEN_API_KEY` (any text
+   when the server has none). The same as environment variables:
+   `WEB_SEARCH_ENGINE=external`, `EXTERNAL_WEB_SEARCH_URL`, `EXTERNAL_WEB_SEARCH_API_KEY`.
+
+Up to 30 results a search. The server runs one search at a time, so set
+`WEB_SEARCH_CONCURRENT_REQUESTS=1` in Open WebUI.
+
 ## Use it from an AI agent (MCP)
 
 ```json

@@ -17,7 +17,7 @@ import pytest
 
 from serpmaven.mcp import McpServer, compact
 from serpmaven.scraper import ExitsRefused, PendingLinks, Settings, Stats
-from serpmaven.server import Archive, Worker, make_handler
+from serpmaven.server import Archive, Routes, Worker, make_handler
 
 
 def record(query, page=1, error=None):
@@ -246,6 +246,86 @@ def test_tripped_breaker_is_a_503_and_is_reset_for_the_next_request(monkeypatch)
         worker.stop()
     assert status == 503 and "6 exits" in body["error"]
     assert fake.resets == 1
+
+
+def post(url, body, headers=None):
+    data = body if isinstance(body, bytes) else json.dumps(body).encode()
+    request = urllib.request.Request(url, data=data, headers=headers or {}, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return response.status, json.loads(response.read())
+    except urllib.error.HTTPError as err:
+        return err.code, json.loads(err.read())
+
+
+def test_web_search_answers_a_plain_list_of_results(api, worker):
+    status, body = post(api() + "/web-search", {"query": "running shoes", "count": 3})
+    assert status == 200
+    assert body == [{"link": "https://a.example", "title": "T", "snippet": "S"}]
+    assert worker.fake.calls == [("running shoes", 1)]
+    assert worker.fake.link_limits == [3]
+
+
+def test_web_search_reads_as_many_pages_as_the_count_needs(api, worker):
+    status, body = post(api() + "/web-search", {"query": "x", "count": 15})
+    assert status == 200 and len(body) == 2
+    assert post(api() + "/web-search", {"query": "y", "count": 500})[0] == 200
+    assert worker.fake.calls == [("x", 2), ("y", 3)]
+    assert worker.fake.link_limits == [15, 30]
+    assert worker.fake.settings.pages == 1
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"not json",
+        b"[1]",
+        {},
+        {"query": "  "},
+        {"query": "x", "count": 0},
+        {"query": "x", "count": "5"},
+        {"query": "x", "count": True},
+    ],
+)
+def test_web_search_bad_bodies(api, worker, body):
+    assert post(api() + "/web-search", body)[0] == 400
+    assert worker.fake.calls == []
+
+
+def test_web_search_key_and_unknown_path(api):
+    base = api(api_key="s3cret")
+    assert post(base + "/web-search", {"query": "x"})[0] == 401
+    assert post(base + "/web-search", {"query": "x"}, {"Authorization": "Bearer s3cret"})[0] == 200
+    assert post(base + "/nope", {"query": "x"}, {"Authorization": "Bearer s3cret"})[0] == 404
+
+
+def test_web_search_refused_exits_are_a_503():
+    fake = FakeScraper(refuse=True)
+    worker = Worker(lambda: fake, log=lambda m: None).start()
+    server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(worker, api_key=None, max_pages=3))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        status, body = post(f"http://127.0.0.1:{server.server_port}/web-search", {"query": "x"})
+    finally:
+        server.shutdown()
+        worker.stop()
+    assert status == 503 and "6 exits" in body["error"]
+
+
+def test_web_search_keeps_results_with_a_link_and_reports_a_page_without_any():
+    routes = Routes(None, api_key=None, max_pages=3)
+    page = record("x")
+    page["organic_results"] = [
+        {"title": "No link", "link": None},
+        {"title": "Kept", "link": "https://k.example"},
+    ]
+    routes.search = lambda params: (200, [page, record("x", 2, error="captcha")])
+    assert routes.web_search(b'{"query": "x", "count": 11}') == (
+        200,
+        [{"link": "https://k.example", "title": "Kept", "snippet": ""}],
+    )
+    routes.search = lambda params: (200, record("x", error="captcha"))
+    assert routes.web_search(b'{"query": "x"}') == (502, {"error": "captcha"})
 
 
 def test_serve_refuses_a_public_address_without_a_key(monkeypatch):
