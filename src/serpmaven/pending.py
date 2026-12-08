@@ -22,32 +22,49 @@ def _fill_links(
     client=None,
     limit: int | None = None,
     failed: Callable[..., None] | None = None,
+    top_up: bool = False,
 ) -> None:
     """A record's links: on the exit its page came from, through each result's
     ping URL, then from the resolver's own exit for whatever is left. With
-    `limit`, only the first that many organic results are asked. A step that
-    raises is reported to `failed(step=, error=)`; the links it did not reach
-    stay unresolved."""
+    `limit`, only the first that many organic results are asked; with `top_up`
+    as well, the next results are asked for each of those whose link did not
+    resolve, until `limit` links are in or the page has no results left. A step
+    that raises is reported to `failed(step=, error=)`; the links it did not
+    reach stay unresolved."""
     mark = time.monotonic()
     results = record.get("organic_results") or []
-    if limit is not None:
-        results = results[:limit]
+    batch = results if limit is None else results[:limit]
+    asked = len(batch)
 
     def report(step: str, exc: Exception) -> None:
         if failed is not None:
             failed(step=step, error=describe_error(exc))
 
-    if client is not None:
-        try:
-            resolver.fill_from_pings(results, page, client.get)
-        except Exception as exc:  # whatever is left goes to the /goto resolver below
-            report("pings", exc)
-        finally:
-            client.close()
+    exit_open = client is not None
+    page_state: dict[str, bool] = {}  # what the page's pings showed, kept across batches
     try:
-        resolver.fill(results)
-    except Exception as exc:
-        report("goto", exc)
+        while batch:
+            if exit_open:
+                try:
+                    # Once the page's exit refused or failed, later batches skip it.
+                    exit_open = (
+                        resolver.fill_from_pings(batch, page, client.get, page_state) is not False
+                    )
+                except Exception as exc:  # whatever is left goes to the /goto resolver below
+                    exit_open = False
+                    report("pings", exc)
+            try:
+                resolver.fill(batch)
+            except Exception as exc:
+                report("goto", exc)
+            if not top_up or limit is None:
+                break
+            missing = limit - sum(1 for r in results[:asked] if r.get("link"))
+            batch = results[asked : asked + max(missing, 0)]
+            asked += len(batch)
+    finally:
+        if client is not None:
+            client.close()
     with getattr(resolver, "lock", None) or contextlib.nullcontext():
         timings = record["search_metadata"].setdefault("timings", {})
         timings["links"] = round(time.monotonic() - mark, 2)
@@ -61,7 +78,9 @@ class PendingLinks:
     is the records as they stand, safe to serialize while links are still
     being written into them: a copy, made under the resolver's lock, with
     `search_metadata.links_pending` on each record whose links are not all in.
-    `limit` is the number of organic results whose links were asked (None: all).
+    `limit` is the number of links asked for (None: all results). With top-up
+    the job may ask results past `limit` in place of failed ones, and
+    `links_pending` stays the count of those `limit` links still missing.
     """
 
     def __init__(

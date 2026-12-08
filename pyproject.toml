@@ -96,7 +96,7 @@ min_confidence = 60
 # Called by the standard library (http.server, urllib), or read by the tests as
 # the relay's own account of what it did.
 ignore_names = [
-    "do_GET", "log_message", "server_version",
+    "do_GET", "do_POST", "log_message", "server_version",
     "proxy_open", "redirect_request",
     "tunnels", "failures", "blocked",
 ]

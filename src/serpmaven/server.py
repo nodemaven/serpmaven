@@ -3,6 +3,7 @@
     GET /search.json?q=best+running+shoes[&pages=2][&links=5][&links_wait=5][&async=true]
     GET /searches/<id>.json
     GET /health
+    POST /web-search  {"query": "best running shoes", "count": 5}
 
 One page returns the record itself, in the usual SERP API field names, so a client
 written for a paid SERP API can point its base URL here. More pages return a
@@ -24,6 +25,12 @@ wait for the browser at once; a request past that is answered 429.
 `/health` answers 503 `warming` while `--prewarm` is still looking for an exit
 Google serves, and 503 `busy` when a long search holds the scraper.
 
+`POST /web-search` answers a plain list of `{"link", "title", "snippet"}`, the
+format chat apps take from an external web search (Open WebUI's "External" engine):
+the first `count` organic results with a link (at most 30). The number of pages
+is chosen from `count` before links resolve (ten results a page, up to the page
+limit), so when links fail and a page runs out of results the list is shorter.
+
 Set SERPMAVEN_API_KEY to require `api_key=` or `Authorization: Bearer`; without it the
 server refuses to listen anywhere but loopback.
 """
@@ -32,6 +39,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import math
 import queue
 import re
 import sys
@@ -242,13 +250,17 @@ def start_job(
     hl: str | None = None,
     gl: str | None = None,
     links: int | None = None,
+    top_up: bool = False,
 ) -> Callable[[Scraper], PendingLinks]:
     """As `search_job`, but the job ends once the pages are read: their links
-    go on resolving off the worker thread, and the caller waits for them there."""
-    return _query_job("start_search", query, pages, hl, gl, links)
+    go on resolving off the worker thread, and the caller waits for them there.
+    With `top_up`, a result whose link fails is replaced by the next on its page."""
+    return _query_job("start_search", query, pages, hl, gl, links, top_up)
 
 
-def _query_job(method: str, query, pages, hl, gl, links=None) -> Callable[[Scraper], Any]:
+def _query_job(
+    method: str, query, pages, hl, gl, links=None, top_up=False
+) -> Callable[[Scraper], Any]:
     def job(scraper: Scraper) -> Any:
         saved = scraper.settings.pages
         scraper.settings.pages = pages
@@ -256,6 +268,8 @@ def _query_job(method: str, query, pages, hl, gl, links=None) -> Callable[[Scrap
             options: dict[str, Any] = {k: v for k, v in (("hl", hl), ("gl", gl)) if v}
             if links is not None:
                 options["links"] = links
+            if top_up:
+                options["top_up"] = True
             return getattr(scraper, method)(query, settle=False, **options)
         except ExitsRefused:
             # Report it to this caller, but let the next request try again.
@@ -397,6 +411,12 @@ class _Request:
 
 Reply = tuple[int, Any]
 
+#: Largest `POST /web-search` body read, and the most results it answers.
+WEB_SEARCH_BODY_MAX = 64 * 1024
+WEB_SEARCH_COUNT_MAX = 30
+#: Organic results Google shows on one page, to turn a count into pages.
+RESULTS_PER_PAGE = 10
+
 
 class Routes:
     """What `serve` answers, one method a route; `Handler` only parses the URL
@@ -428,6 +448,51 @@ class Routes:
             return self.search(params)
         return 404, {"error": "use /search.json?q=..., /searches/<id>.json or /health"}
 
+    def post(self, path: str, body: bytes) -> Reply:
+        if path == "/web-search":
+            return self.web_search(body)
+        return 404, {"error": 'POST /web-search takes {"query": ..., "count": ...}'}
+
+    def web_search(self, body: bytes) -> Reply:
+        """The first `count` results as `{link, title, snippet}`, in one list."""
+        try:
+            request = json.loads(body or b"{}")
+        except (ValueError, RecursionError):
+            return 400, {"error": "the body must be JSON"}
+        if not isinstance(request, dict):
+            return 400, {"error": "the body must be a JSON object"}
+        query = request.get("query")
+        if not isinstance(query, str) or not query.strip():
+            return 400, {"error": "query is required"}
+        count = request.get("count", 5)
+        if isinstance(count, bool) or not isinstance(count, int):
+            return 400, {"error": "count must be an integer"}
+        if count < 1:
+            return 400, {"error": "count must be 1 or more"}
+        # A chat app sends its own result count and drops the whole answer on an
+        # error, so a count past the limit is cut to it rather than refused.
+        count = min(count, WEB_SEARCH_COUNT_MAX)
+        pages = min(self.max_pages, math.ceil(count / RESULTS_PER_PAGE))
+        # Links are asked per page, and a result whose link fails is replaced by
+        # the next one on the page, so a page answers `count` links while it can.
+        links = min(RESULTS_PER_PAGE, count)
+        status, answer = self.search(
+            {"q": query, "pages": str(pages), "links": str(links)}, top_up=True
+        )
+        if status != 200:
+            return status, answer
+        records = answer if isinstance(answer, list) else [answer]
+        results = [
+            {"link": r["link"], "title": r.get("title") or "", "snippet": r.get("snippet") or ""}
+            for record in records
+            for r in record.get("organic_results", [])
+            if r.get("link")
+        ]
+        errors = [record["error"] for record in records if "error" in record]
+        if errors and not results:
+            return 502, {"error": "; ".join(errors)}
+        return 200, results[:count]
+
     def authorized(self, given: str) -> bool:
         if not self.api_key:
             return True
@@ -450,7 +515,7 @@ class Routes:
             return 404, {"error": f"no search with that id in the last {ARCHIVE_TTL_S} s"}
         return 200, search.body()
 
-    def search(self, params: dict[str, str]) -> Reply:
+    def search(self, params: dict[str, str], top_up: bool = False) -> Reply:
         request = self._read(params)
         if not isinstance(request, _Request):
             return request
@@ -466,7 +531,7 @@ class Routes:
             "links": request.links,
         }
         search = self.archive.new({k: v for k, v in parameters.items() if v is not None})
-        job = start_job(request.query, request.pages, request.hl, request.gl, request.links)
+        job = start_job(request.query, request.pages, request.hl, request.gl, request.links, top_up)
         if request.asynchronous:
             self.worker.submit(job).add_done_callback(self._ran(search))
             return 200, search.body()
@@ -548,6 +613,22 @@ class Routes:
         return 200, records[0] if request.pages == 1 and len(records) == 1 else records
 
 
+def _posted(routes: Routes, path: str, key: str, length_header: str | None, stream) -> Reply:
+    """The reply to a POST. The body is read before the key is checked, so a
+    client with a wrong key gets its 401 rather than a reset connection; a body
+    over `WEB_SEARCH_BODY_MAX` is not read at all."""
+    try:
+        length = int(length_header or 0)
+    except ValueError:
+        return 400, {"error": "bad Content-Length"}
+    if not 0 <= length <= WEB_SEARCH_BODY_MAX:
+        return 413, {"error": f"the body is over {WEB_SEARCH_BODY_MAX} bytes"}
+    body = stream.read(length)
+    if not routes.authorized(key):
+        return 401, {"error": "missing or wrong api_key"}
+    return routes.post(path, body)
+
+
 def make_handler(
     worker: Worker, *, api_key: str | None, max_pages: int, archive: Archive | None = None
 ):
@@ -562,6 +643,14 @@ def make_handler(
             if not routes.authorized(self._given_key(params)):
                 return self._send(401, {"error": "missing or wrong api_key"})
             self._send(*routes.get(parts.path, params))
+
+        def do_POST(self):  # noqa: N802 - the stdlib's name
+            parts = urlsplit(self.path)
+            params = {k: v[0] for k, v in parse_qs(parts.query).items()}
+            key = self._given_key(params)
+            self._send(
+                *_posted(routes, parts.path, key, self.headers.get("Content-Length"), self.rfile)
+            )
 
         def _given_key(self, params: dict[str, str]) -> str:
             header = self.headers.get("Authorization", "")

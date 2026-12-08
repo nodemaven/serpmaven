@@ -1663,6 +1663,28 @@ def test_the_link_limit_in_settings_applies_to_runs_and_calls_that_do_not_ask_th
     assert _GatedResolver.asked == [[1], [1], [1, 2]]
 
 
+def test_top_up_reaches_the_link_job_and_is_cleared_after_the_call(monkeypatch):
+    import serpmaven.scraper as scraper_module
+
+    seen = []
+    real = scraper_module._fill_links
+
+    def spy(*args):
+        seen.append(args[-1])
+        return real(*args)
+
+    monkeypatch.setattr(scraper_module, "_fill_links", spy)
+    s = _gated([[SERVED, SERVED] for _ in range(2)])
+    _GatedResolver.gate.set()
+    try:
+        s.search("a", links=2, top_up=True)
+        assert s._link_top_up is False
+        s.search("b", links=2)
+    finally:
+        s.close()
+    assert seen == [True, False]
+
+
 def _held_first(record, n):
     return _held({"organic_results": record["organic_results"][:n]})
 
