@@ -172,6 +172,20 @@ def interstitial(token: str, delay: int = 3) -> str:
     )
 
 
+def script_interstitial(token: str, delay_ms: int = 534, challenge: str = "") -> str:
+    """The same page as Google serves it without a refresh tag: the delay, the
+    /goto and the challenge are only in its script."""
+    return (
+        "<html><head><title>Google</title></head>"
+        "<body><div>Verifying your request</div>"
+        '<div disabled="" id="GfYR0" role="button" tabindex="0"><div>Continue</div></div>'
+        "<script>(function(){var eid='';var button_id='GfYR0';var spinner_id='RXmIJc';"
+        f"var delayMillis={delay_ms};var redirectUrl='/goto?url\\x3d{token}';"
+        f"var autoContinueMillis=3000;var challengeString='{challenge}';var fallbackUrl='';"
+        "})();</script></body></html>"
+    )
+
+
 def test_googles_own_redirects_are_not_destinations():
     assert ping_destination(interstitial("AAA")) is None
     assert ping_destination(ping_answer("https://www.google.com/goto?url=AAA")) is None
@@ -431,6 +445,39 @@ def test_the_held_page_names_its_delay_and_the_goto_it_reloads():
     assert held_refresh(interstitial("AAA", 7)) == (7, "/goto?url=AAA")
     assert held_refresh(ping_answer("https://e.com/")) is None
     assert held_refresh("<html>Loading...</html>") is None
+
+
+def test_the_held_page_without_a_refresh_tag_is_read_from_its_script():
+    # The wait is the script's delay plus its auto-continue, rounded up.
+    assert held_refresh(script_interstitial("AAA", 534)) == (4, "/goto?url=AAA")
+    assert held_refresh(script_interstitial("BBB", 4164)) == (8, "/goto?url=BBB")
+    assert ping_destination(script_interstitial("AAA")) is None
+    no_continue = script_interstitial("AAA", 1200).replace("var autoContinueMillis=3000;", "")
+    assert held_refresh(no_continue) == (2, "/goto?url=AAA")
+
+
+def test_a_hold_with_a_challenge_is_not_waited():
+    assert held_refresh(script_interstitial("AAA", challenge="q1w2e3")) is None
+
+
+def test_a_script_held_link_is_asked_again_after_an_empty_ping(monkeypatch):
+    results, asked, slept, resolver = held_page_resolver(
+        monkeypatch,
+        {
+            PING_A: [(204, "", "")],
+            "/goto?url=AAA": [
+                (200, "", script_interstitial("AAA", 534)),
+                (302, "https://aaa.example/", ""),
+            ],
+            "/goto?url=BBB": [
+                (200, "", script_interstitial("BBB", 4164)),
+                (302, "https://bbb.example/", ""),
+            ],
+        },
+    )
+    assert [r["link"] for r in results] == ["https://aaa.example/", "https://bbb.example/"]
+    assert asked == [PING_A, "/goto?url=AAA", "/goto?url=BBB", "/goto?url=AAA", "/goto?url=BBB"]
+    assert resolver.resolved == 2
 
 
 def test_a_held_link_is_asked_again_once_its_delay_has_passed(monkeypatch):

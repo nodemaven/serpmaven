@@ -24,6 +24,7 @@ the /goto redirects to the result, as it does for a browser left on the page.
 from __future__ import annotations
 
 import html
+import math
 import re
 import threading
 import time
@@ -64,6 +65,14 @@ _REFRESH = re.compile(r'<meta[^>]*content="0;url=([^"]+)"')
 _SCRIPT = re.compile(r"redirectUrl='([^']+)'")
 #: The "Verifying your request" page's refresh: a delay and the /goto it reloads.
 _HELD = re.compile(r'<meta[^>]*content="(\d+);url=(/goto\?[^"]+)"')
+#: The same page without a refresh tag: its script waits `delayMillis`, then
+#: follows `redirectUrl` after `autoContinueMillis` more.
+_HELD_DELAY = re.compile(r"\bdelayMillis=(\d+)")
+_HELD_CONTINUE = re.compile(r"\bautoContinueMillis=(\d+)")
+_HELD_GOTO = re.compile(r"\bredirectUrl='(/goto\?[^']+)'")
+#: A non-empty challenge has to be computed by the page's script; waiting alone
+#: does not pass it.
+_HELD_CHALLENGE = re.compile(r"\bchallengeString='([^']*)'")
 #: Waits out a held link's delay; replaced in tests.
 _sleep = time.sleep
 #: Google's own hosts: google.com, google.de, google.co.uk, google.com.br,
@@ -105,18 +114,33 @@ def ping_destination(body: str) -> str | None:
     if match := _REFRESH.search(body):
         return _destination(html.unescape(match.group(1)))
     if match := _SCRIPT.search(body):
-        return _destination(
-            re.sub(r"\\x([0-9a-fA-F]{2})", lambda m: chr(int(m.group(1), 16)), match.group(1))
-        )
+        return _destination(_js_unescape(match.group(1)))
     return None
+
+
+def _js_unescape(text: str) -> str:
+    """`text` with the hex escapes of a JavaScript string literal decoded."""
+    return re.sub(r"\\x([0-9a-fA-F]{2})", lambda m: chr(int(m.group(1), 16)), text)
 
 
 def held_refresh(body: str) -> tuple[int, str] | None:
     """The delay in seconds and the /goto path of Google's "Verifying your
-    request" page, or None when `body` is not that page."""
-    if "/goto?" not in body or not (match := _HELD.search(body)):
+    request" page, or None when `body` is not that page or asks for a challenge
+    that waiting does not pass. The page names them in a refresh tag, or only in
+    its script."""
+    if "/goto?" not in body:
         return None
-    return int(match.group(1)), html.unescape(match.group(2))
+    if match := _HELD.search(body):
+        return int(match.group(1)), html.unescape(match.group(2))
+    goto, delay = _HELD_GOTO.search(body), _HELD_DELAY.search(body)
+    if not goto or not delay:
+        return None
+    challenge = _HELD_CHALLENGE.search(body)
+    if challenge and challenge.group(1):
+        return None
+    more = _HELD_CONTINUE.search(body)
+    millis = int(delay.group(1)) + (int(more.group(1)) if more else 0)
+    return math.ceil(millis / 1000), _js_unescape(goto.group(1))
 
 
 def _read(answer: tuple[int, str, str]) -> tuple[str | None, tuple[int, str] | None]:
