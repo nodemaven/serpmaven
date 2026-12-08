@@ -672,6 +672,26 @@ def test_top_up_stops_when_the_page_has_no_results_left():
     assert [r["link"] for r in record["organic_results"]][-1] == "https://R6.example"
 
 
+def test_top_up_does_not_ask_the_exit_again_after_it_refused():
+    class Client:
+        get = None
+
+        def close(self):
+            pass
+
+    resolver, batches = _resolver_failing({"R0", "R1"})
+    pinged = []
+
+    def refusing(results, page, get):
+        pinged.append(len(results))
+        return False
+
+    resolver.fill_from_pings = refusing
+    _fill_links(resolver, _topup_record(6), PAGE, Client(), limit=2, top_up=True)
+    assert batches == [["R0", "R1"], ["R2", "R3"]]
+    assert pinged == [2]
+
+
 def test_without_top_up_only_the_first_results_are_asked():
     resolver, batches = _resolver_failing({"R0"})
     _fill_links(resolver, _topup_record(10), limit=3)

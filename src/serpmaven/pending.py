@@ -40,12 +40,15 @@ def _fill_links(
         if failed is not None:
             failed(step=step, error=describe_error(exc))
 
+    exit_open = client is not None
     try:
         while batch:
-            if client is not None:
+            if exit_open:
                 try:
-                    resolver.fill_from_pings(batch, page, client.get)
+                    # Once the page's exit refused or failed, later batches skip it.
+                    exit_open = resolver.fill_from_pings(batch, page, client.get) is not False
                 except Exception as exc:  # whatever is left goes to the /goto resolver below
+                    exit_open = False
                     report("pings", exc)
             try:
                 resolver.fill(batch)
@@ -72,7 +75,9 @@ class PendingLinks:
     is the records as they stand, safe to serialize while links are still
     being written into them: a copy, made under the resolver's lock, with
     `search_metadata.links_pending` on each record whose links are not all in.
-    `limit` is the number of organic results whose links were asked (None: all).
+    `limit` is the number of links asked for (None: all results). With top-up
+    the job may ask results past `limit` in place of failed ones, and
+    `links_pending` stays the count of those `limit` links still missing.
     """
 
     def __init__(

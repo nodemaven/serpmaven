@@ -274,7 +274,7 @@ class LinkResolver:
         results: list[dict[str, Any]],
         page: str,
         get: Callable[[str, float], tuple[int, str, str] | None],
-    ) -> None:
+    ) -> bool:
         """Resolve a page's /goto links on the exit the page came from.
 
         `get(path, timeout)` asks Google's host for `path` there within
@@ -287,7 +287,9 @@ class LinkResolver:
         another answer. A result Google holds on its "Verifying your request"
         page is asked again once that page's own delay has passed
         (`_follow_held`). A result left without a link is counted by `fill`,
-        which tries it next, or here when `fill` will not.
+        which tries it next, or here when `fill` will not. Returns False once
+        the exit refused or failed, so a caller does not ask it again for this
+        page.
         """
         pings = ping_paths(page)
         deadline = time.monotonic() + PING_BUDGET_S
@@ -304,7 +306,7 @@ class LinkResolver:
             paths = [goto] if pings_empty or ping is None else [ping, goto]
             asked = self._ask(paths, get, deadline)
             if asked is None:
-                return  # refused, or an error: nothing more from this exit
+                return False  # refused, or an error: nothing more from this exit
             link, hold, ping_was_empty = asked
             pings_empty = pings_empty or ping_was_empty
             if hold is not None and hold[0] <= HELD_WAIT_MAX_S:
@@ -314,6 +316,7 @@ class LinkResolver:
             else:
                 break  # out of budget; the links already held still get their turn
         self._follow_held(held, get)
+        return True
 
     def _ask(
         self,
