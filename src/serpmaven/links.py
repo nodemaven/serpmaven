@@ -274,6 +274,7 @@ class LinkResolver:
         results: list[dict[str, Any]],
         page: str,
         get: Callable[[str, float], tuple[int, str, str] | None],
+        state: dict[str, bool] | None = None,
     ) -> bool:
         """Resolve a page's /goto links on the exit the page came from.
 
@@ -289,12 +290,15 @@ class LinkResolver:
         (`_follow_held`). A result left without a link is counted by `fill`,
         which tries it next, or here when `fill` will not. Returns False once
         the exit refused or failed, so a caller does not ask it again for this
-        page.
+        page. A caller asking one page in several calls passes the same `state`
+        dict to each, so what one call learned about the page's pings holds for
+        the next.
         """
+        state = {} if state is None else state
         pings = ping_paths(page)
         deadline = time.monotonic() + PING_BUDGET_S
         held: list[tuple[float, dict[str, Any], str, int]] = []
-        pings_empty = False
+        pings_empty = state.get("pings_empty", False)
         for result in results:
             redirect = result.get("redirect_link") or ""
             if result.get("link") is not None or "/goto?" not in redirect:
@@ -309,14 +313,14 @@ class LinkResolver:
                 return False  # refused, or an error: nothing more from this exit
             link, hold, ping_was_empty = asked
             pings_empty = pings_empty or ping_was_empty
+            state["pings_empty"] = pings_empty
             if hold is not None and hold[0] <= HELD_WAIT_MAX_S:
                 held.append((time.monotonic() + hold[0], result, hold[1], 1))
             elif link or time.monotonic() < deadline:
                 self._count(result, link)
             else:
                 break  # out of budget; the links already held still get their turn
-        self._follow_held(held, get)
-        return True
+        return self._follow_held(held, get)
 
     def _ask(
         self,
@@ -349,11 +353,11 @@ class LinkResolver:
         self,
         held: list[tuple[float, dict[str, Any], str, int]],
         get: Callable[[str, float], tuple[int, str, str] | None],
-    ) -> None:
+    ) -> bool:
         """Ask each held link's /goto again once its refresh delay has passed,
         as a browser left on the page would; a link held again gets up to
-        `HELD_ROUNDS` in all. A refusal or an error ends it for this page, as
-        does `HELD_BUDGET_S`."""
+        `HELD_ROUNDS` in all. A refusal or an error ends it for this page, and
+        returns False; so does `HELD_BUDGET_S`, which returns True."""
         deadline = time.monotonic() + HELD_BUDGET_S
         while held:
             held.sort(key=lambda item: item[0])
@@ -362,11 +366,11 @@ class LinkResolver:
             if ask_at >= deadline:
                 for _, rest, _, _ in [(due, result, path, round_), *held]:
                     self._count(rest, None)
-                return
+                return True
             _sleep(max(0.0, ask_at - time.monotonic()))
             answer = get(path, min(HELD_BUDGET_S, deadline - time.monotonic()))
             if answer is None or _refused(answer[1]):
-                return
+                return False
             status, location, body = answer
             link = None
             if 300 <= status < 400:
@@ -378,6 +382,7 @@ class LinkResolver:
                     held.append((time.monotonic() + hold[0], result, hold[1], round_ + 1))
                     continue
             self._count(result, link)
+        return True
 
     def _count(self, result: dict[str, Any], link: str | None) -> None:
         with self._lock:

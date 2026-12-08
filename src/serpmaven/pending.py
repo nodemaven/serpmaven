@@ -41,12 +41,15 @@ def _fill_links(
             failed(step=step, error=describe_error(exc))
 
     exit_open = client is not None
+    page_state: dict[str, bool] = {}  # what the page's pings showed, kept across batches
     try:
         while batch:
             if exit_open:
                 try:
                     # Once the page's exit refused or failed, later batches skip it.
-                    exit_open = resolver.fill_from_pings(batch, page, client.get) is not False
+                    exit_open = (
+                        resolver.fill_from_pings(batch, page, client.get, page_state) is not False
+                    )
                 except Exception as exc:  # whatever is left goes to the /goto resolver below
                     exit_open = False
                     report("pings", exc)

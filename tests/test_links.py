@@ -337,7 +337,7 @@ def test_a_step_that_raises_is_reported_and_the_next_one_still_runs():
         def close(self):
             Client.closed = True
 
-    def broken(results, page, get):
+    def broken(results, page, get, state=None):
         raise RuntimeError("no route through http://user:secret@gate.example.com:7000")
 
     resolver = LinkResolver(None, relay_factory=None)
@@ -682,7 +682,7 @@ def test_top_up_does_not_ask_the_exit_again_after_it_refused():
     resolver, batches = _resolver_failing({"R0", "R1"})
     pinged = []
 
-    def refusing(results, page, get):
+    def refusing(results, page, get, state=None):
         pinged.append(len(results))
         return False
 
@@ -690,6 +690,39 @@ def test_top_up_does_not_ask_the_exit_again_after_it_refused():
     _fill_links(resolver, _topup_record(6), PAGE, Client(), limit=2, top_up=True)
     assert batches == [["R0", "R1"], ["R2", "R3"]]
     assert pinged == [2]
+
+
+def test_an_empty_ping_seen_in_one_call_holds_for_the_next_call_on_the_page():
+    asked = []
+    answers = {
+        "/url?sa=t&source=web&url=AAA&ved=1": (204, "", ""),
+        "/goto?url=AAA": (302, "https://aaa.example/", ""),
+        "/goto?url=CCC": (302, "https://ccc.example/", ""),
+    }
+
+    def get(path, timeout):
+        asked.append(path)
+        return answers[path]
+
+    resolver = LinkResolver(None, relay_factory=None)
+    state = {}
+    first = [{"link": None, "redirect_link": "https://www.google.com/goto?url=AAA"}]
+    second = [{"link": None, "redirect_link": "https://www.google.com/goto?url=CCC"}]
+    assert resolver.fill_from_pings(first, PAGE, get, state) is True
+    # CCC has no ping on the page: asked by its /goto only because AAA's ping was empty.
+    assert resolver.fill_from_pings(second, PAGE, get, state) is True
+    assert asked[-1] == "/goto?url=CCC" and second[0]["link"] == "https://ccc.example/"
+
+
+def test_a_refused_held_link_reports_the_exit_as_refused(monkeypatch):
+    monkeypatch.setattr(links, "_sleep", lambda seconds: None)
+    answers = {
+        "/url?sa=t&source=web&url=AAA&ved=1": (200, "", interstitial("AAA")),
+        "/goto?url=AAA": (302, "https://www.google.com/sorry/index?continue=x", ""),
+    }
+    results = [{"link": None, "redirect_link": "https://www.google.com/goto?url=AAA"}]
+    resolver = LinkResolver(None, relay_factory=None)
+    assert resolver.fill_from_pings(results, PAGE, lambda p, t: answers[p]) is False
 
 
 def test_without_top_up_only_the_first_results_are_asked():
