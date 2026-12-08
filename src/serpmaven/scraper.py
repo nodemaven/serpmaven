@@ -546,6 +546,7 @@ class Scraper:
         self._locale: dict[str, str] = {}
         #: Organic results whose links the query being run asks for (None: all).
         self._link_limit: int | None = None
+        self._link_top_up = False
         self._spares: deque[Future] = deque()
         self._warmer: ThreadPoolExecutor | None = None
         self._cancel = threading.Event()
@@ -618,6 +619,7 @@ class Scraper:
         hl: str | None = None,
         gl: str | None = None,
         links: int | None = None,
+        top_up: bool = False,
     ) -> list[dict[str, Any]]:
         """One query, keeping the identity open for the next call (serve, MCP).
 
@@ -628,9 +630,11 @@ class Scraper:
         search itself.
 
         `hl` and `gl` override the settings for this query. `links` asks the
-        links of the first that many organic results only (0: none).
+        links of the first that many organic results only (0: none); with
+        `top_up`, a result whose link does not resolve is replaced by the next one,
+        as long as the page has results left.
         """
-        pending = self.start_search(query, settle=settle, hl=hl, gl=gl, links=links)
+        pending = self.start_search(query, settle=settle, hl=hl, gl=gl, links=links, top_up=top_up)
         return [self._finish(r) for r in pending.records]
 
     def start_search(
@@ -640,6 +644,7 @@ class Scraper:
         hl: str | None = None,
         gl: str | None = None,
         links: int | None = None,
+        top_up: bool = False,
     ) -> PendingLinks:
         """As `search`, but returns once the results pages are read: their
         links go on resolving on the link threads, so the browser is free for
@@ -654,6 +659,7 @@ class Scraper:
         self._hold_back()
         self._locale = {k: v for k, v in (("hl", hl), ("gl", gl)) if v}
         self._link_limit = links
+        self._link_top_up = top_up
         records: list[dict[str, Any]] = []
         try:
             for record in self._query(query.strip(), settle=settle):
@@ -663,6 +669,7 @@ class Scraper:
         finally:
             self._locale = {}
             self._link_limit = None
+            self._link_top_up = False
         jobs = {
             index: self._link_jobs[id(record)]
             for index, record in enumerate(records)
@@ -1033,7 +1040,14 @@ class Scraper:
                 self._event, "link_lookup_failed", identity, query=query, page=page
             )
             self._link_jobs[id(record)] = self._link_pool.submit(
-                _fill_links, resolver, record, fetched.html, client, limit, failed
+                _fill_links,
+                resolver,
+                record,
+                fetched.html,
+                client,
+                limit,
+                failed,
+                self._link_top_up,
             )
         return record
 

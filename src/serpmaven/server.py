@@ -249,13 +249,17 @@ def start_job(
     hl: str | None = None,
     gl: str | None = None,
     links: int | None = None,
+    top_up: bool = False,
 ) -> Callable[[Scraper], PendingLinks]:
     """As `search_job`, but the job ends once the pages are read: their links
-    go on resolving off the worker thread, and the caller waits for them there."""
-    return _query_job("start_search", query, pages, hl, gl, links)
+    go on resolving off the worker thread, and the caller waits for them there.
+    With `top_up`, a result whose link fails is replaced by the next on its page."""
+    return _query_job("start_search", query, pages, hl, gl, links, top_up)
 
 
-def _query_job(method: str, query, pages, hl, gl, links=None) -> Callable[[Scraper], Any]:
+def _query_job(
+    method: str, query, pages, hl, gl, links=None, top_up=False
+) -> Callable[[Scraper], Any]:
     def job(scraper: Scraper) -> Any:
         saved = scraper.settings.pages
         scraper.settings.pages = pages
@@ -263,6 +267,8 @@ def _query_job(method: str, query, pages, hl, gl, links=None) -> Callable[[Scrap
             options: dict[str, Any] = {k: v for k, v in (("hl", hl), ("gl", gl)) if v}
             if links is not None:
                 options["links"] = links
+            if top_up:
+                options["top_up"] = True
             return getattr(scraper, method)(query, settle=False, **options)
         except ExitsRefused:
             # Report it to this caller, but let the next request try again.
@@ -409,7 +415,6 @@ WEB_SEARCH_BODY_MAX = 64 * 1024
 WEB_SEARCH_COUNT_MAX = 30
 #: Organic results Google shows on one page, to turn a count into pages.
 RESULTS_PER_PAGE = 10
-WEB_SEARCH_SPARE_LINKS = 2
 
 
 class Routes:
@@ -467,10 +472,12 @@ class Routes:
         # error, so a count past the limit is cut to it rather than refused.
         count = min(count, WEB_SEARCH_COUNT_MAX)
         pages = min(self.max_pages, math.ceil(count / RESULTS_PER_PAGE))
-        # Links are asked per page; a few spare ones cover results whose link
-        # does not resolve, and a page never holds more than RESULTS_PER_PAGE.
-        links = min(RESULTS_PER_PAGE, count + WEB_SEARCH_SPARE_LINKS)
-        status, answer = self.search({"q": query, "pages": str(pages), "links": str(links)})
+        # Links are asked per page, and a result whose link fails is replaced by
+        # the next one on the page, so a page answers `count` links while it can.
+        links = min(RESULTS_PER_PAGE, count)
+        status, answer = self.search(
+            {"q": query, "pages": str(pages), "links": str(links)}, top_up=True
+        )
         if status != 200:
             return status, answer
         records = answer if isinstance(answer, list) else [answer]
@@ -507,7 +514,7 @@ class Routes:
             return 404, {"error": f"no search with that id in the last {ARCHIVE_TTL_S} s"}
         return 200, search.body()
 
-    def search(self, params: dict[str, str]) -> Reply:
+    def search(self, params: dict[str, str], top_up: bool = False) -> Reply:
         request = self._read(params)
         if not isinstance(request, _Request):
             return request
@@ -523,7 +530,7 @@ class Routes:
             "links": request.links,
         }
         search = self.archive.new({k: v for k, v in parameters.items() if v is not None})
-        job = start_job(request.query, request.pages, request.hl, request.gl, request.links)
+        job = start_job(request.query, request.pages, request.hl, request.gl, request.links, top_up)
         if request.asynchronous:
             self.worker.submit(job).add_done_callback(self._ran(search))
             return 200, search.body()

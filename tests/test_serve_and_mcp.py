@@ -51,11 +51,13 @@ class FakeScraper:
         self.settle_flags, self.settled = [], 0
         self.locales = []
         self.link_limits = []
+        self.top_ups = []
         #: Set to make start_search return records whose links are still pending.
         self.links_gate: threading.Event | None = None
 
-    def start_search(self, query, settle=True, links=None, **locale):
+    def start_search(self, query, settle=True, links=None, top_up=False, **locale):
         self.link_limits.append(links)
+        self.top_ups.append(top_up)
         records = self.search(query, settle, **locale)
         if self.links_gate is None:
             return PendingLinks(records)
@@ -263,8 +265,9 @@ def test_web_search_answers_a_plain_list_of_results(api, worker):
     assert status == 200
     assert body == [{"link": "https://a.example", "title": "T", "snippet": "S"}]
     assert worker.fake.calls == [("running shoes", 1)]
-    # Links are asked per page, with two spare for results whose link fails.
-    assert worker.fake.link_limits == [5]
+    # Links are asked per page; a failed one is replaced by the next result.
+    assert worker.fake.link_limits == [3]
+    assert worker.fake.top_ups == [True]
 
 
 def test_web_search_reads_as_many_pages_as_the_count_needs(api, worker):
@@ -321,12 +324,12 @@ def test_web_search_keeps_results_with_a_link_and_reports_a_page_without_any():
         {"title": "No link", "link": None},
         {"title": "Kept", "link": "https://k.example"},
     ]
-    routes.search = lambda params: (200, [page, record("x", 2, error="captcha")])
+    routes.search = lambda params, **kw: (200, [page, record("x", 2, error="captcha")])
     assert routes.web_search(b'{"query": "x", "count": 11}') == (
         200,
         [{"link": "https://k.example", "title": "Kept", "snippet": ""}],
     )
-    routes.search = lambda params: (200, record("x", error="captcha"))
+    routes.search = lambda params, **kw: (200, record("x", error="captcha"))
     assert routes.web_search(b'{"query": "x"}') == (502, {"error": "captcha"})
 
 

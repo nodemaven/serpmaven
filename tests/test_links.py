@@ -629,3 +629,50 @@ def test_a_refused_goto_after_an_empty_ping_ends_the_page(monkeypatch):
     )
     assert [r["link"] for r in results] == [None, None]
     assert asked == [PING_A, "/goto?url=AAA"] and resolver.enabled
+
+
+def _topup_record(n):
+    return {
+        "organic_results": [
+            {"link": None, "redirect_link": f"https://www.google.com/goto?url=R{i}"}
+            for i in range(n)
+        ],
+        "search_metadata": {},
+    }
+
+
+def _resolver_failing(bad):
+    """A resolver whose /goto answers every result but those in `bad`; records its batches."""
+    resolver = LinkResolver(None, relay_factory=None)
+    batches = []
+
+    def fill(results):
+        batches.append([r["redirect_link"][-2:] for r in results])
+        for r in results:
+            if r["redirect_link"][-2:] not in bad:
+                r["link"] = "https://" + r["redirect_link"][-2:] + ".example"
+
+    resolver.fill = fill
+    return resolver, batches
+
+
+def test_top_up_asks_the_next_results_until_the_limit_is_reached():
+    resolver, batches = _resolver_failing({"R0", "R2", "R4"})
+    record = _topup_record(10)
+    _fill_links(resolver, record, limit=5, top_up=True)
+    assert batches == [["R0", "R1", "R2", "R3", "R4"], ["R5", "R6", "R7"]]
+    assert sum(1 for r in record["organic_results"] if r["link"]) == 5
+
+
+def test_top_up_stops_when_the_page_has_no_results_left():
+    resolver, batches = _resolver_failing({"R0", "R1", "R2", "R3", "R4", "R5"})
+    record = _topup_record(7)
+    _fill_links(resolver, record, limit=3, top_up=True)
+    assert batches == [["R0", "R1", "R2"], ["R3", "R4", "R5"], ["R6"]]
+    assert [r["link"] for r in record["organic_results"]][-1] == "https://R6.example"
+
+
+def test_without_top_up_only_the_first_results_are_asked():
+    resolver, batches = _resolver_failing({"R0"})
+    _fill_links(resolver, _topup_record(10), limit=3)
+    assert batches == [["R0", "R1", "R2"]]
