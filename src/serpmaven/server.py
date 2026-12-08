@@ -27,8 +27,9 @@ Google serves, and 503 `busy` when a long search holds the scraper.
 
 `POST /web-search` answers a plain list of `{"link", "title", "snippet"}`, the
 format chat apps take from an external web search (Open WebUI's "External" engine):
-the first `count` organic results with a link (at most 30), from as many pages
-as that takes up to the page limit.
+the first `count` organic results with a link (at most 30). The number of pages
+is chosen from `count` before links resolve (ten results a page, up to the page
+limit), so when links fail and a page runs out of results the list is shorter.
 
 Set SERPMAVEN_API_KEY to require `api_key=` or `Authorization: Bearer`; without it the
 server refuses to listen anywhere but loopback.
