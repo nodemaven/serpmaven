@@ -776,3 +776,59 @@ def test_without_top_up_only_the_first_results_are_asked():
     resolver, batches = _resolver_failing({"R0"})
     _fill_links(resolver, _topup_record(10), limit=3)
     assert batches == [["R0", "R1", "R2"]]
+
+
+def test_held_challenge_reports_only_the_length_of_a_filled_challenge():
+    from serpmaven.links import held_challenge
+
+    assert held_challenge(script_interstitial("AAA", challenge="abc123")) == 6
+    assert held_challenge(script_interstitial("AAA")) is None
+    assert held_challenge(interstitial("AAA")) is None
+    assert held_challenge(ping_answer("https://aaa.example/")) is None
+
+
+def test_outcomes_count_a_held_link_that_resolves_and_one_that_does_not(monkeypatch):
+    results, asked, slept, resolver = held_page_resolver(
+        monkeypatch,
+        {
+            PING_A: [(200, "", interstitial("AAA"))],
+            "/goto?url=AAA": [(302, "https://aaa.example/", "")],
+            PING_B: [(200, "", interstitial("BBB"))],
+            "/goto?url=BBB": [(302, "https://www.google.com/goto?url=BBB", "")],
+        },
+    )
+    assert [r["link"] for r in results] == ["https://aaa.example/", None]
+    assert resolver.outcomes == {"held": 2, "held_resolved": 1, "held_unresolved": 1}
+
+
+def test_outcomes_count_an_empty_ping_a_refusal_and_an_error():
+    def page(results, answers):
+        resolver = LinkResolver(None, relay_factory=None)
+        resolver.fill_from_pings(results, PAGE, lambda path, timeout: answers.get(path))
+        return resolver.outcomes
+
+    two = lambda: [  # noqa: E731
+        {"link": None, "redirect_link": f"https://www.google.com/goto?url={t}"}
+        for t in ("AAA", "BBB")
+    ]
+    empty = page(two(), {PING_A: (204, "", ""), "/goto?url=AAA": (302, "https://a.example/", "")})
+    assert empty["ping_empty"] == 1
+    refused = page(two(), {PING_A: (302, "https://www.google.com/sorry/index?continue=x", "")})
+    assert refused == {"refused": 1}
+    assert page(two(), {}) == {"error": 1}
+
+
+def test_a_held_page_with_a_challenge_is_counted_and_reported_by_length_only(monkeypatch):
+    monkeypatch.setattr(links, "_sleep", lambda seconds: None)
+    seen = []
+    answers = {
+        PING_A: (200, "", interstitial("AAA")),
+        "/goto?url=AAA": (200, "", script_interstitial("AAA", challenge="secret-value")),
+    }
+    results = [{"link": None, "redirect_link": "https://www.google.com/goto?url=AAA"}]
+    resolver = LinkResolver(None, relay_factory=None)
+    resolver.on_challenge = seen.append
+    resolver.fill_from_pings(results, PAGE, lambda p, t: answers[p])
+    assert seen == [len("secret-value")]
+    assert resolver.outcomes["challenge"] == 1 and resolver.outcomes["held_unresolved"] == 1
+    assert results[0]["link"] is None

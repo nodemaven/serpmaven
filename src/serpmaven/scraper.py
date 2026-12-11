@@ -397,6 +397,8 @@ class Stats:
     bytes_warm: int = 0
     links_resolved: int = 0
     links_failed: int = 0
+    #: How link lookups ended, by kind (`links.OUTCOMES`).
+    link_outcomes: dict[str, int] = field(default_factory=dict)
     counted: bool = True
     bytes_by_host: dict[str, int] = field(default_factory=dict)
     _open: list = field(default_factory=list, repr=False)
@@ -423,6 +425,12 @@ class Stats:
             "links_resolved": self.links_resolved,
             "links_failed": self.links_failed,
         }
+        outcomes = dict(self.link_outcomes)
+        if self._links is not None:
+            for kind, n in getattr(self._links, "outcomes", {}).items():
+                outcomes[kind] = outcomes.get(kind, 0) + n
+        if outcomes:
+            out["link_outcomes"] = dict(sorted(outcomes.items()))
         if self.counted:
             out["traffic_mb"] = round(total / MB, 2)
             out["warmup_mb"] = round(self.bytes_warm / MB, 2)
@@ -761,6 +769,8 @@ class Scraper:
             )
             self.stats.links_resolved += self._resolver.resolved
             self.stats.links_failed += self._resolver.failed
+            for kind, n in getattr(self._resolver, "outcomes", {}).items():
+                self.stats.link_outcomes[kind] = self.stats.link_outcomes.get(kind, 0) + n
             self._resolver = None
             self.stats._links = None
 
@@ -980,6 +990,11 @@ class Scraper:
             upstream = self.proxy.for_session(new_session_id()) if self.proxy is not None else None
             relay = self._relay_factory if self.settings.use_relay else None
             self._resolver = self._resolver_factory(upstream, relay_factory=relay)
+            if hasattr(self._resolver, "on_challenge"):
+                # Only the length: the challenge itself is Google's, not ours to log.
+                self._resolver.on_challenge = lambda length: self._emit(
+                    {"event": "link_challenge", "length": length}
+                )
             self.stats._links = self._resolver
         return self._resolver
 

@@ -1787,3 +1787,47 @@ def test_a_profile_takes_no_cookie_sets_and_no_spares(tmp_path):
         Settings(profile=str(tmp_path), renew_donors_every=0, donors=(({"name": "NID"},),))
     with pytest.raises(ValueError, match="spare"):
         Settings(profile=str(tmp_path), renew_donors_every=0, spare=1)
+
+
+def test_link_outcomes_reach_the_summary_and_a_challenge_is_an_event():
+    from collections import Counter
+
+    class CountingResolver:
+        resolved = failed = bytes = 0
+
+        def __init__(self, upstream, relay_factory=None):
+            self.outcomes = Counter()
+            self.on_challenge = None
+
+        def fill(self, results):
+            self.outcomes["held"] += 1
+            self.outcomes["challenge"] += 1
+            self.on_challenge(12)
+
+        def close(self):
+            pass
+
+        def hosts(self):
+            return {}
+
+    events = []
+    FakeSession.opened, FakeRelay.by_address = [], {}
+    scripts = [[SERVED]]
+    s = Scraper(
+        ProxyTemplate("http://u-{session}:p@gate.example.com:7000"),
+        Settings(gap_seconds=(0, 0), dwell_seconds=(0, 0)),
+        session_factory=lambda proxy, **o: FakeSession(proxy, script=scripts.pop(0), **o),
+        relay_factory=FakeRelay,
+        resolver_factory=CountingResolver,
+        sleep=lambda x: None,
+        on_event=events.append,
+    )
+    list(s.run(["a"]))
+    assert s.stats.summary()["link_outcomes"] == {"challenge": 1, "held": 1}
+    assert {"event": "link_challenge", "length": 12} in events
+
+
+def test_a_summary_without_link_outcomes_has_no_such_key():
+    from serpmaven.scraper import Stats
+
+    assert "link_outcomes" not in Stats().summary()

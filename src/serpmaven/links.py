@@ -30,6 +30,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from collections import Counter
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
@@ -143,6 +144,27 @@ def held_refresh(body: str) -> tuple[int, str] | None:
     return math.ceil(millis / 1000), _js_unescape(goto.group(1))
 
 
+def held_challenge(body: str) -> int | None:
+    """The length of the challenge a "Verifying your request" page asks for, or
+    None when `body` is not that page or its challenge is empty."""
+    if "/goto?" not in body:
+        return None
+    match = _HELD_CHALLENGE.search(body)
+    return len(match.group(1)) if match and match.group(1) else None
+
+
+#: Kinds counted in `LinkResolver.outcomes`.
+OUTCOMES = (
+    "ping_empty",
+    "held",
+    "held_resolved",
+    "held_unresolved",
+    "challenge",
+    "refused",
+    "error",
+)
+
+
 def _read(answer: tuple[int, str, str]) -> tuple[str | None, tuple[int, str] | None]:
     """The destination a ping or /goto answer names, or the hold of a "Verifying
     your request" page; (None, None) when it gives neither."""
@@ -201,6 +223,12 @@ class LinkResolver:
         self._slots = threading.BoundedSemaphore(PARALLEL)
         self.resolved = 0
         self.failed = 0
+        #: How lookups ended, by kind (see `OUTCOMES`): a ping that answered with
+        #: nothing, a link held on the "Verifying your request" page and what came
+        #: of it, a challenge that waiting does not pass, a refusal, an error.
+        self.outcomes: Counter[str] = Counter()
+        #: Called with the challenge's length when a held page asks for one.
+        self.on_challenge: Callable[[int], None] | None = None
         proxy_url = None
         if relay_factory is not None and (
             upstream is None or upstream["server"].startswith("http://")
@@ -249,17 +277,21 @@ class LinkResolver:
                 try:
                     response = self._opener.open(request, timeout=self._timeout)
                     location = response.headers.get("Location")
-                    response.read()
+                    body = response.read()
                 except urllib.error.HTTPError as err:
                     location = err.headers.get("Location") if 300 <= err.code < 400 else None
-                    err.read()
+                    body = err.read()
         except Exception:
             with self._lock:
                 self.failed += 1
+                self.outcomes["error"] += 1
             return None
+        if not location:
+            self._challenge(body.decode("utf-8", "replace") if body else "")
         if not location or _refused(location):
             with self._lock:
                 self.failed += 1
+                self.outcomes["refused"] += 1
                 self.enabled = False
             return None
         link = _destination(location)
@@ -339,6 +371,7 @@ class LinkResolver:
             pings_empty = pings_empty or ping_was_empty
             state["pings_empty"] = pings_empty
             if hold is not None and hold[0] <= HELD_WAIT_MAX_S:
+                self._note("held")
                 held.append((time.monotonic() + hold[0], result, hold[1], 1))
             elif link or time.monotonic() < deadline:
                 self._count(result, link)
@@ -365,11 +398,14 @@ class LinkResolver:
                 break
             answer = get(path, left)
             if answer is None or _refused(answer[1]):
+                self._note("error" if answer is None else "refused")
                 return None
             link, hold = _read(answer)
             if link or hold:
                 break
+            self._challenge(answer[2])
             if i == 0 and len(paths) > 1 and 200 <= answer[0] < 300 and not answer[2].strip():
+                self._note("ping_empty")
                 empty = True
         return link, hold, empty
 
@@ -389,11 +425,14 @@ class LinkResolver:
             ask_at = due + HELD_MARGIN_S
             if ask_at >= deadline:
                 for _, rest, _, _ in [(due, result, path, round_), *held]:
+                    self._note("held_unresolved")
                     self._count(rest, None)
                 return True
             _sleep(max(0.0, ask_at - time.monotonic()))
             answer = get(path, min(HELD_BUDGET_S, deadline - time.monotonic()))
             if answer is None or _refused(answer[1]):
+                self._note("error" if answer is None else "refused")
+                self._note("held_unresolved", 1 + len(held))
                 return False
             status, location, body = answer
             link = None
@@ -405,8 +444,24 @@ class LinkResolver:
                 if hold is not None and hold[0] <= HELD_WAIT_MAX_S and round_ < HELD_ROUNDS:
                     held.append((time.monotonic() + hold[0], result, hold[1], round_ + 1))
                     continue
+                if not link and hold is None:
+                    self._challenge(body)
+            self._note("held_resolved" if link else "held_unresolved")
             self._count(result, link)
         return True
+
+    def _note(self, kind: str, n: int = 1) -> None:
+        with self._lock:
+            self.outcomes[kind] += n
+
+    def _challenge(self, body: str) -> None:
+        """Count a held page that asks for a challenge, and report its length."""
+        length = held_challenge(body)
+        if length is None:
+            return
+        self._note("challenge")
+        if self.on_challenge is not None:
+            self.on_challenge(length)
 
     def _count(self, result: dict[str, Any], link: str | None) -> None:
         with self._lock:

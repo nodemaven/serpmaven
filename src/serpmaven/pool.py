@@ -204,5 +204,7 @@ def merge_stats(parts: Iterable[Stats]) -> Stats:
         merged.counted = merged.counted and s.counted
         for host, n in s.bytes_by_host.items():
             merged.bytes_by_host[host] = merged.bytes_by_host.get(host, 0) + n
+        for kind, n in s.link_outcomes.items():
+            merged.link_outcomes[kind] = merged.link_outcomes.get(kind, 0) + n
         merged._open.extend(s._open)
     return merged
