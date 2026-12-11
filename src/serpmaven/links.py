@@ -366,6 +366,8 @@ class LinkResolver:
             paths = [goto] if pings_empty or ping is None else [ping, goto]
             asked = self._ask(paths, get, deadline)
             if asked is None:
+                if held:  # links already held are not asked again on this exit
+                    self._note("held_unresolved", len(held))
                 return False  # refused, or an error: nothing more from this exit
             link, hold, ping_was_empty = asked
             pings_empty = pings_empty or ping_was_empty

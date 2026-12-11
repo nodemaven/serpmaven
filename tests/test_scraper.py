@@ -1831,3 +1831,38 @@ def test_a_summary_without_link_outcomes_has_no_such_key():
     from serpmaven.scraper import Stats
 
     assert "link_outcomes" not in Stats().summary()
+
+
+def test_the_summary_reads_live_outcomes_under_the_resolver_lock():
+    import threading
+
+    from serpmaven.scraper import Stats
+
+    class Live:
+        bytes = 0
+        outcomes = {"held": 1}
+
+        def __init__(self):
+            self.lock = threading.Lock()
+            self.held_during_copy = None
+
+        def hosts(self):
+            return {}
+
+    live = Live()
+
+    class Watching:
+        data = {"held": 2, "ping_empty": 1}
+
+        def keys(self):
+            live.held_during_copy = live.lock.locked()
+            return self.data.keys()
+
+        def __getitem__(self, key):
+            return self.data[key]
+
+    live.outcomes = Watching()
+    stats = Stats(link_outcomes={"held": 1})
+    stats._links = live
+    assert stats.summary()["link_outcomes"] == {"ping_empty": 1, "held": 3}
+    assert live.held_during_copy is True

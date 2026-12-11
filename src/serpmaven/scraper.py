@@ -15,6 +15,7 @@ warm-up.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import gzip
 import os
@@ -38,7 +39,7 @@ from .classify import Verdict, classify
 from .donors import DONOR_REFUSALS, DONOR_SLOTS, KEEP_HOURS, RENEW_EVERY, Donors  # noqa: F401
 from .errors import _CREDENTIALS, describe_error  # noqa: F401
 from .hybrid import Headers, HybridSession
-from .links import LinkResolver
+from .links import OUTCOMES, LinkResolver
 from .output import build_record
 from .parse import parse_serp
 from .pending import PendingLinks, _fill_links, _unresolved  # noqa: F401
@@ -427,10 +428,13 @@ class Stats:
         }
         outcomes = dict(self.link_outcomes)
         if self._links is not None:
-            for kind, n in getattr(self._links, "outcomes", {}).items():
+            # A copy under the resolver's lock: link threads add kinds while it is open.
+            with getattr(self._links, "lock", None) or contextlib.nullcontext():
+                live = dict(getattr(self._links, "outcomes", {}))
+            for kind, n in live.items():
                 outcomes[kind] = outcomes.get(kind, 0) + n
         if outcomes:
-            out["link_outcomes"] = dict(sorted(outcomes.items()))
+            out["link_outcomes"] = {k: outcomes[k] for k in OUTCOMES if outcomes.get(k)}
         if self.counted:
             out["traffic_mb"] = round(total / MB, 2)
             out["warmup_mb"] = round(self.bytes_warm / MB, 2)

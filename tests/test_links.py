@@ -832,3 +832,17 @@ def test_a_held_page_with_a_challenge_is_counted_and_reported_by_length_only(mon
     assert seen == [len("secret-value")]
     assert resolver.outcomes["challenge"] == 1 and resolver.outcomes["held_unresolved"] == 1
     assert results[0]["link"] is None
+
+
+def test_links_held_before_a_refusal_are_counted_as_unresolved():
+    answers = {
+        PING_A: (200, "", interstitial("AAA")),
+        PING_B: (302, "https://www.google.com/sorry/index?continue=x", ""),
+    }
+    results = [
+        {"link": None, "redirect_link": f"https://www.google.com/goto?url={t}"}
+        for t in ("AAA", "BBB")
+    ]
+    resolver = LinkResolver(None, relay_factory=None)
+    assert resolver.fill_from_pings(results, PAGE, lambda p, t: answers[p]) is False
+    assert resolver.outcomes == {"held": 1, "refused": 1, "held_unresolved": 1}
