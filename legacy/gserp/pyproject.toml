@@ -8,7 +8,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "gserp"
-version = "0.2.8"
+version = "0.2.9"
 description = "Renamed to serpmaven (SERP Maven). Installing this installs serpmaven and keeps the old command and import working."
 readme = "README.md"
 license = "MIT"
@@ -19,13 +19,13 @@ classifiers = [
     "Development Status :: 7 - Inactive",
     "Programming Language :: Python :: 3",
 ]
-dependencies = ["serpmaven>=0.2.8"]
+dependencies = ["serpmaven>=0.2.9"]
 
 [project.optional-dependencies]
-nodemaven = ["serpmaven[nodemaven]>=0.2.8"]
-cloak = ["serpmaven[cloak]>=0.2.8"]
-all = ["serpmaven[all]>=0.2.8"]
-dev = ["serpmaven[dev]>=0.2.8"]
+nodemaven = ["serpmaven[nodemaven]>=0.2.9"]
+cloak = ["serpmaven[cloak]>=0.2.9"]
+all = ["serpmaven[all]>=0.2.9"]
+dev = ["serpmaven[dev]>=0.2.9"]
 
 [project.scripts]
 gserp = "gserp:main"
