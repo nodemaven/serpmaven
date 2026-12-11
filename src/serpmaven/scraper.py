@@ -15,6 +15,7 @@ warm-up.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import gzip
 import os
@@ -38,7 +39,7 @@ from .classify import Verdict, classify
 from .donors import DONOR_REFUSALS, DONOR_SLOTS, KEEP_HOURS, RENEW_EVERY, Donors  # noqa: F401
 from .errors import _CREDENTIALS, describe_error  # noqa: F401
 from .hybrid import Headers, HybridSession
-from .links import LinkResolver
+from .links import OUTCOMES, LinkResolver
 from .output import build_record
 from .parse import parse_serp
 from .pending import PendingLinks, _fill_links, _unresolved  # noqa: F401
@@ -397,6 +398,8 @@ class Stats:
     bytes_warm: int = 0
     links_resolved: int = 0
     links_failed: int = 0
+    #: How link lookups ended, by kind (`links.OUTCOMES`).
+    link_outcomes: dict[str, int] = field(default_factory=dict)
     counted: bool = True
     bytes_by_host: dict[str, int] = field(default_factory=dict)
     _open: list = field(default_factory=list, repr=False)
@@ -409,9 +412,21 @@ class Stats:
         by_host = dict(self.bytes_by_host)
         for identity in self._open:
             _add_hosts(by_host, identity.hosts())
+        resolved, failed, outcomes = (
+            self.links_resolved,
+            self.links_failed,
+            dict(self.link_outcomes),
+        )
         if self._links is not None:
             total += self._links.bytes
             _add_hosts(by_host, {f"{h} (links)": n for h, n in self._links.hosts().items()})
+            # One copy under the resolver's lock: link threads count while it is open.
+            with getattr(self._links, "lock", None) or contextlib.nullcontext():
+                resolved += self._links.resolved
+                failed += self._links.failed
+                live = dict(getattr(self._links, "outcomes", {}))
+            for kind, n in live.items():
+                outcomes[kind] = outcomes.get(kind, 0) + n
         out: dict[str, Any] = {
             "identities": self.identities,
             "pages_served": self.pages_served,
@@ -420,9 +435,11 @@ class Stats:
             "exits_unreachable": self.exits_unreachable,
             "exits_poisoned": self.exits_poisoned,
             "pages_http": self.pages_http,
-            "links_resolved": self.links_resolved,
-            "links_failed": self.links_failed,
+            "links_resolved": resolved,
+            "links_failed": failed,
         }
+        if outcomes:
+            out["link_outcomes"] = {k: outcomes[k] for k in OUTCOMES if outcomes.get(k)}
         if self.counted:
             out["traffic_mb"] = round(total / MB, 2)
             out["warmup_mb"] = round(self.bytes_warm / MB, 2)
@@ -761,6 +778,8 @@ class Scraper:
             )
             self.stats.links_resolved += self._resolver.resolved
             self.stats.links_failed += self._resolver.failed
+            for kind, n in getattr(self._resolver, "outcomes", {}).items():
+                self.stats.link_outcomes[kind] = self.stats.link_outcomes.get(kind, 0) + n
             self._resolver = None
             self.stats._links = None
 
@@ -980,6 +999,11 @@ class Scraper:
             upstream = self.proxy.for_session(new_session_id()) if self.proxy is not None else None
             relay = self._relay_factory if self.settings.use_relay else None
             self._resolver = self._resolver_factory(upstream, relay_factory=relay)
+            if hasattr(self._resolver, "on_challenge"):
+                # Only the length: the challenge itself is Google's, not ours to log.
+                self._resolver.on_challenge = lambda length: self._emit(
+                    {"event": "link_challenge", "length": length}
+                )
             self.stats._links = self._resolver
         return self._resolver
 

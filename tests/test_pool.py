@@ -204,8 +204,10 @@ def test_merged_stats_carry_the_hybrid_counters():
 
     a, b = Stats(), Stats()
     a.pages_http, b.pages_http, b.exits_poisoned = 3, 4, 1
+    a.link_outcomes, b.link_outcomes = {"held": 2}, {"held": 1, "challenge": 1}
     merged = merge_stats([a, b])
     assert merged.pages_http == 7 and merged.exits_poisoned == 1
+    assert merged.link_outcomes == {"held": 3, "challenge": 1}
 
 
 def test_a_worker_crash_is_raised_over_a_refusal_recorded_before_it(monkeypatch):

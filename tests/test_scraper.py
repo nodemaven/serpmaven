@@ -1787,3 +1787,86 @@ def test_a_profile_takes_no_cookie_sets_and_no_spares(tmp_path):
         Settings(profile=str(tmp_path), renew_donors_every=0, donors=(({"name": "NID"},),))
     with pytest.raises(ValueError, match="spare"):
         Settings(profile=str(tmp_path), renew_donors_every=0, spare=1)
+
+
+def test_link_outcomes_reach_the_summary_and_a_challenge_is_an_event():
+    from collections import Counter
+
+    class CountingResolver:
+        resolved = failed = bytes = 0
+
+        def __init__(self, upstream, relay_factory=None):
+            self.outcomes = Counter()
+            self.on_challenge = None
+
+        def fill(self, results):
+            self.outcomes["held"] += 1
+            self.outcomes["challenge"] += 1
+            self.on_challenge(12)
+
+        def close(self):
+            pass
+
+        def hosts(self):
+            return {}
+
+    events = []
+    FakeSession.opened, FakeRelay.by_address = [], {}
+    scripts = [[SERVED]]
+    s = Scraper(
+        ProxyTemplate("http://u-{session}:p@gate.example.com:7000"),
+        Settings(gap_seconds=(0, 0), dwell_seconds=(0, 0)),
+        session_factory=lambda proxy, **o: FakeSession(proxy, script=scripts.pop(0), **o),
+        relay_factory=FakeRelay,
+        resolver_factory=CountingResolver,
+        sleep=lambda x: None,
+        on_event=events.append,
+    )
+    list(s.run(["a"]))
+    assert s.stats.summary()["link_outcomes"] == {"challenge": 1, "held": 1}
+    assert {"event": "link_challenge", "length": 12} in events
+
+
+def test_a_summary_without_link_outcomes_has_no_such_key():
+    from serpmaven.scraper import Stats
+
+    assert "link_outcomes" not in Stats().summary()
+
+
+def test_the_summary_reads_live_outcomes_under_the_resolver_lock():
+    import threading
+
+    from serpmaven.scraper import Stats
+
+    class Live:
+        bytes = 0
+        resolved, failed = 4, 1
+        outcomes = {"held": 1}
+
+        def __init__(self):
+            self.lock = threading.Lock()
+            self.held_during_copy = None
+
+        def hosts(self):
+            return {}
+
+    live = Live()
+
+    class Watching:
+        data = {"held": 2, "ping_empty": 1}
+
+        def keys(self):
+            live.held_during_copy = live.lock.locked()
+            return self.data.keys()
+
+        def __getitem__(self, key):
+            return self.data[key]
+
+    live.outcomes = Watching()
+    stats = Stats(links_resolved=2, link_outcomes={"held": 1})
+    stats._links = live
+    summary = stats.summary()
+    assert summary["link_outcomes"] == {"ping_empty": 1, "held": 3}
+    # The open resolver's counts are in the same summary as its outcomes.
+    assert (summary["links_resolved"], summary["links_failed"]) == (6, 1)
+    assert live.held_during_copy is True
