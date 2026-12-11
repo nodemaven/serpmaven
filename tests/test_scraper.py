@@ -1840,6 +1840,7 @@ def test_the_summary_reads_live_outcomes_under_the_resolver_lock():
 
     class Live:
         bytes = 0
+        resolved, failed = 4, 1
         outcomes = {"held": 1}
 
         def __init__(self):
@@ -1862,7 +1863,10 @@ def test_the_summary_reads_live_outcomes_under_the_resolver_lock():
             return self.data[key]
 
     live.outcomes = Watching()
-    stats = Stats(link_outcomes={"held": 1})
+    stats = Stats(links_resolved=2, link_outcomes={"held": 1})
     stats._links = live
-    assert stats.summary()["link_outcomes"] == {"ping_empty": 1, "held": 3}
+    summary = stats.summary()
+    assert summary["link_outcomes"] == {"ping_empty": 1, "held": 3}
+    # The open resolver's counts are in the same summary as its outcomes.
+    assert (summary["links_resolved"], summary["links_failed"]) == (6, 1)
     assert live.held_during_copy is True

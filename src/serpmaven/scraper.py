@@ -412,9 +412,21 @@ class Stats:
         by_host = dict(self.bytes_by_host)
         for identity in self._open:
             _add_hosts(by_host, identity.hosts())
+        resolved, failed, outcomes = (
+            self.links_resolved,
+            self.links_failed,
+            dict(self.link_outcomes),
+        )
         if self._links is not None:
             total += self._links.bytes
             _add_hosts(by_host, {f"{h} (links)": n for h, n in self._links.hosts().items()})
+            # One copy under the resolver's lock: link threads count while it is open.
+            with getattr(self._links, "lock", None) or contextlib.nullcontext():
+                resolved += self._links.resolved
+                failed += self._links.failed
+                live = dict(getattr(self._links, "outcomes", {}))
+            for kind, n in live.items():
+                outcomes[kind] = outcomes.get(kind, 0) + n
         out: dict[str, Any] = {
             "identities": self.identities,
             "pages_served": self.pages_served,
@@ -423,16 +435,9 @@ class Stats:
             "exits_unreachable": self.exits_unreachable,
             "exits_poisoned": self.exits_poisoned,
             "pages_http": self.pages_http,
-            "links_resolved": self.links_resolved,
-            "links_failed": self.links_failed,
+            "links_resolved": resolved,
+            "links_failed": failed,
         }
-        outcomes = dict(self.link_outcomes)
-        if self._links is not None:
-            # A copy under the resolver's lock: link threads add kinds while it is open.
-            with getattr(self._links, "lock", None) or contextlib.nullcontext():
-                live = dict(getattr(self._links, "outcomes", {}))
-            for kind, n in live.items():
-                outcomes[kind] = outcomes.get(kind, 0) + n
         if outcomes:
             out["link_outcomes"] = {k: outcomes[k] for k in OUTCOMES if outcomes.get(k)}
         if self.counted:
