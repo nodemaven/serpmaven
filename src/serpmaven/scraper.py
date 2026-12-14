@@ -942,7 +942,7 @@ class Scraper:
     def _upkeep(self, identity: Identity, more: bool) -> None:
         """What a served query leaves to do once its pages are out."""
         s = self.settings
-        capped = identity.queries >= s.max_queries_per_exit
+        capped = identity.served_queries >= s.max_queries_per_exit
         if more and not capped and self._identity is identity and self._wants_restart(identity):
             self._restart(identity)
         elif (
