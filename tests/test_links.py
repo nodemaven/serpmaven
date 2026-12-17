@@ -456,8 +456,10 @@ def test_the_held_page_without_a_refresh_tag_is_read_from_its_script():
     assert held_refresh(no_continue) == (2, "/goto?url=AAA")
 
 
-def test_a_hold_with_a_challenge_is_not_waited():
-    assert held_refresh(script_interstitial("AAA", challenge="q1w2e3")) is None
+def test_a_hold_with_a_challenge_is_read_like_any_hold():
+    # Asking the /goto again after the page's delay has been answered with the
+    # destination, challenge or not.
+    assert held_refresh(script_interstitial("AAA", 534, challenge="q1w2e3")) == (4, "/goto?url=AAA")
 
 
 def test_a_script_held_link_is_asked_again_after_an_empty_ping(monkeypatch):
@@ -821,17 +823,42 @@ def test_outcomes_count_an_empty_ping_a_refusal_and_an_error():
 def test_a_held_page_with_a_challenge_is_counted_and_reported_by_length_only(monkeypatch):
     monkeypatch.setattr(links, "_sleep", lambda seconds: None)
     seen = []
+    challenge = script_interstitial("AAA", challenge="secret-value")
     answers = {
-        PING_A: (200, "", interstitial("AAA")),
-        "/goto?url=AAA": (200, "", script_interstitial("AAA", challenge="secret-value")),
+        PING_A: [(200, "", interstitial("AAA"))],
+        "/goto?url=AAA": [(200, "", challenge), (200, "", challenge), (200, "", challenge)],
     }
     results = [{"link": None, "redirect_link": "https://www.google.com/goto?url=AAA"}]
     resolver = LinkResolver(None, relay_factory=None)
     resolver.on_challenge = seen.append
-    resolver.fill_from_pings(results, PAGE, lambda p, t: answers[p])
-    assert seen == [len("secret-value")]
-    assert resolver.outcomes["challenge"] == 1 and resolver.outcomes["held_unresolved"] == 1
+    resolver.fill_from_pings(results, PAGE, lambda p, t: answers[p].pop(0))
+    assert set(seen) == {len("secret-value")}
+    assert resolver.outcomes["challenge"] == len(seen)
+    assert resolver.outcomes["held_unresolved"] == 1
+    assert "challenge_resolved" not in resolver.outcomes
     assert results[0]["link"] is None
+
+
+def test_a_challenged_link_is_asked_again_after_the_delay_and_resolves(monkeypatch):
+    challenge = script_interstitial("AAA", 4518, challenge="secret-value")
+    results, asked, slept, resolver = held_page_resolver(
+        monkeypatch,
+        {
+            PING_A: [(200, "", challenge)],
+            "/goto?url=AAA": [(302, "https://aaa.example/", "")],
+            PING_B: [(302, "https://bbb.example/", "")],
+        },
+    )
+    assert [r["link"] for r in results] == ["https://aaa.example/", "https://bbb.example/"]
+    assert asked == [PING_A, PING_B, "/goto?url=AAA"]
+    # delayMillis 4518 + autoContinueMillis 3000, rounded up, plus the margin
+    assert slept and 8 <= max(slept) <= 8 + links.HELD_MARGIN_S + 0.1
+    assert resolver.outcomes == {
+        "held": 1,
+        "held_resolved": 1,
+        "challenge": 1,
+        "challenge_resolved": 1,
+    }
 
 
 def test_links_held_before_a_refusal_are_counted_as_unresolved():
