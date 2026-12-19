@@ -1,8 +1,9 @@
 """A fake Google front page and results page, served from 127.0.0.1."""
 
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pages
 
@@ -42,8 +43,17 @@ class Handler(BaseHTTPRequestHandler):
         COOKIES_SEEN.append(self.headers.get("Cookie") or "")
         parts = urlsplit(self.path)
         if parts.path == "/search":
-            query = parse_qs(parts.query).get("q", [""])[0]
+            params = parse_qs(parts.query)
+            query, start = params.get("q", [""])[0], int(params.get("start", ["0"])[0])
             body = pages.results_page().replace("swimming - Google Search", query)
+            body = body.replace("&amp;start=10", f"&amp;ei=PAGE_ID&amp;start={start + 10}")
+            link = 'id="pnnext" href="/search?'
+            body = body.replace(link + "q=swimming", link + urlencode({"q": query}))
+            if "asearch" in params:  # two pages past the wall, then no more
+                time.sleep(3 if query == "stalled" else 0)
+                body = pages.MORE_RESULTS if start < 50 else pages.NO_MORE_RESULTS
+            elif start >= 30:
+                body = pages.SIGN_IN_PAGE
             box = BOX.replace("{query}", query)
             body = body.replace(
                 '<div id="search">', f'<div id="search"><form action="/search">{box}</form>'

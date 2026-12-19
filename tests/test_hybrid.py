@@ -2,12 +2,15 @@
 browser and a fake HTTP client."""
 
 import json
+from urllib.parse import parse_qs, urlsplit
 
 import pages
 
 from serpmaven import hybrid, quality
-from serpmaven.browser import Fetched
+from serpmaven.browser import Fetched, more_results_page, more_results_url, results_from
+from serpmaven.classify import classify
 from serpmaven.hybrid import Headers, HybridSession, LinkClient
+from serpmaven.parse import parse_serp
 
 SEARCH = "https://www.google.com/search?q=x"
 SERVED = Fetched(SEARCH, 200, pages.results_page())
@@ -63,7 +66,7 @@ class Inner:
 
     def __init__(self, script=()):
         self.script = list(script)
-        self.searched, self.pushed, self.opened = [], [], []
+        self.searched, self.pushed, self.opened, self.more = [], [], [], []
         self.netlog = None
         self.netlogs = []
         self.cookie = "SID=browser"
@@ -93,6 +96,10 @@ class Inner:
         return SERVED
 
     def next_page(self):
+        return SERVED
+
+    def more_results(self, start):
+        self.more.append(start)
         return SERVED
 
     def google_cookies(self):
@@ -263,6 +270,71 @@ def test_next_page_is_none_when_google_has_no_further_page():
     s, _ = session(client)
     s.search("a b")
     assert s.next_page() is None
+
+
+def third_page(*answers, **options):
+    """A session on page 3 of "a b" over HTTP, and the answers to what follows."""
+    client = Client([Response(SERVED.html)] * 3 + list(map(Response, answers)))
+    s, _ = session(client, **options)
+    s.search("a b")
+    s.next_page(), s.next_page()
+    return s, client
+
+
+def test_pages_past_the_sign_in_page_come_from_the_more_results_loader():
+    s, client = third_page(pages.MORE_RESULTS, pages.MORE_RESULTS, pages.NO_MORE_RESULTS)
+    assert "asearch" not in client.sent[2][0]
+    fourth, fifth = s.next_page(), s.next_page()
+    assert "start=30&" in client.sent[3][0] and "asearch=arc" in client.sent[3][0]
+    assert "start=40&" in client.sent[4][0] and "asearch=arc" in client.sent[4][0]
+    # The record names the results page, not the loader's request.
+    assert "start=30" in fourth.url and "asearch" not in fourth.url
+    parsed = parse_serp(fourth.html)
+    assert [r["title"] for r in parsed["organic_results"]] == ["Deep result 1", "Deep result 2"]
+    # Not the last page as far as it says: the cache and --resume go by this.
+    assert "start=40" in parsed["pagination"]["next"]
+    assert classify(fifth.url, fifth.html, fifth.status).served
+    assert s.next_page() is None and s.inner.opened == []
+
+
+def test_the_loader_keeps_the_links_parameters_but_the_web_filter():
+    link = "/search?q=a+b&hl=de&tbs=qdr:w&udm=14&ei=ID&start=30&sstk=T"
+    sent = parse_qs(urlsplit(more_results_url(link, 40)).query)
+    kept = {"q": ["a b"], "hl": ["de"], "tbs": ["qdr:w"], "ei": ["ID"], "start": ["40"]}
+    assert kept.items() <= sent.items() and "udm" not in sent
+    assert sent["async"][0].startswith("arc_id:srp_ID_140,")
+    # Nor does the address in the record claim the filter.
+    assert "udm" not in parse_qs(urlsplit(results_from(link, 40)).query)
+
+
+def test_a_refused_loader_goes_to_the_browser_on_this_query():
+    s, _ = third_page(pages.MORE_RESULTS_REFUSED)
+    assert s.next_page() is SERVED
+    assert s.inner.opened == [("a b", 20)] and s.inner.more == [30]
+
+
+def test_an_empty_refusal_is_not_the_end_of_the_results():
+    s, client = third_page()
+    client.script.append(Response("", status=403))
+    assert s.next_page() is SERVED and s.inner.more == [30]
+    for body in ("", pages.NO_MORE_RESULTS):
+        assert more_results_page(body, 403, "/search?q=a", 30) == body
+    assert more_results_page(pages.NO_MORE_RESULTS, 200, "/search?q=a", 30) is None
+
+
+def test_a_browser_refused_on_the_way_to_the_loader_says_so():
+    s, _ = third_page(pages.MORE_RESULTS_REFUSED)
+    refused = Fetched(pages.SORRY_URL, 429, pages.SORRY_PAGE)
+    s.inner.open_results = lambda query, start: refused
+    assert s.next_page() is refused and s.inner.more == []
+
+
+def test_a_signed_in_profile_keeps_googles_own_next_pages():
+    inner = Inner()
+    inner.signed_out = False
+    s, client = third_page(SERVED.html, inner=inner)
+    s.next_page()
+    assert client.sent[3][0].endswith("&start=30")
 
 
 def test_one_session_records_a_netlog_and_reads_it_on_suspend(monkeypatch):

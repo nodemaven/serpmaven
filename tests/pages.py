@@ -135,6 +135,18 @@ def results_page(
     )
 
 
+#: What Google's "More results" loader answers: a guard line, then markup.
+MORE_RESULTS = ')]}\'\n33;["id","2609"]1c9b0;' + "".join(
+    f'<div><div class="MjjYud"><a href="https://deep{n}.example/"><h3>Deep result {n}</h3></a>'
+    f'<div class="VwiC3b">Snippet {n}</div></div></div>'
+    for n in (1, 2)
+)
+NO_MORE_RESULTS = ')]}\'\n33;["id","2609"]1c9b0;<div></div>'
+MORE_RESULTS_REFUSED = ')]}\'\n33;["id","2609"]'
+SIGN_IN_PAGE = (
+    '<html><body><div role="main"><h1>Sign in to continue</h1>'
+    '<a href="https://accounts.google.com/ServiceLogin">Sign in</a></div></body></html>'
+)
 SORRY_URL = "https://www.google.com/sorry/index?continue=https://www.google.com/search"
 SORRY_PAGE = "<html><body>Our systems have detected unusual traffic from your computer network."
 NO_RESULTS_PAGE = '<html><body><div id="search"><p>did not match any documents</p></div></body>'

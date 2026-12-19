@@ -47,6 +47,45 @@ def test_search_opens_the_results_page_and_paginates(local_google):
         session.close()
 
 
+def test_pages_past_the_sign_in_page_are_loaded_into_the_third(local_google):
+    try:
+        session = browser.BrowserSession(None, headless=True).__enter__()
+    except Exception as exc:  # browser binary missing on this machine
+        pytest.skip(f"no Patchright browser: {exc}")
+    try:
+        wall = session.open_results("swim lessons", 30)
+        assert not classify("https://www.google.com/search", wall.html).served
+        session.search("swim lessons")
+        assert "start=10" in session.next_page().url
+        assert "start=20" in session.next_page().url
+        for start in (30, 40):
+            page = session.next_page()
+            assert f"start={start}" in page.url and "q=swim+lessons" in page.url
+            assert "asearch" not in page.url
+            assert "Deep result 1" in page.html
+            assert classify("https://www.google.com/search", page.html).served
+        assert session.next_page() is None
+        # A new query starts over from its own first page.
+        session.search("pool near me")
+        assert "start=10" in session.next_page().url
+    finally:
+        session.close()
+
+
+def test_a_stalled_loader_is_given_up(local_google, monkeypatch):
+    try:
+        session = browser.BrowserSession(None, headless=True).__enter__()
+    except Exception as exc:  # browser binary missing on this machine
+        pytest.skip(f"no Patchright browser: {exc}")
+    try:
+        session.open_results("stalled", 20)
+        monkeypatch.setattr(browser, "NAV_TIMEOUT_MS", 200)
+        with pytest.raises(Exception, match="[Tt]imed? ?out"):
+            session.next_page()
+    finally:
+        session.close()
+
+
 def test_blank_leaves_the_results_page_and_the_next_search_still_works(local_google):
     try:
         session = browser.BrowserSession(None, headless=True).__enter__()
