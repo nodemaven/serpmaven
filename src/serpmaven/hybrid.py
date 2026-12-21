@@ -130,13 +130,32 @@ def read_netlog(path: str, host: str = "www.google.com", prefix: str = "/search"
     return sent
 
 
+#: Headers that offer the server a compression dictionary Chromium holds. The
+#: HTTP side has no such dictionary, so an answer compressed against it (`dcb`,
+#: `dcz`) is one it cannot decode.
+DICTIONARY_HEADERS = frozenset({"available-dictionary", "dictionary-id"})
+DICTIONARY_ENCODINGS = frozenset({"dcb", "dcz"})
+
+
+def _without_dictionaries(accept_encoding: str) -> str:
+    kept = [
+        token
+        for token in accept_encoding.split(",")
+        if token.split(";")[0].strip().lower() not in DICTIONARY_ENCODINGS
+    ]
+    return ",".join(kept).strip()
+
+
 def replay_headers(request: dict, cookie: str) -> list[tuple[str, str]]:
     """Chromium's headers for `request`, in its order, with `cookie` in place
-    of the one it sent."""
+    of the one it sent, and without the compression dictionaries only the
+    browser can use."""
     out = []
     for name, value in request["headers"]:
-        if name.startswith(":"):
+        if name.startswith(":") or name in DICTIONARY_HEADERS:
             continue
+        if name == "accept-encoding":
+            value = _without_dictionaries(value)
         out.append((name, cookie if name == "cookie" else value))
     if cookie and not any(name == "cookie" for name, _ in out):
         out.append(("cookie", cookie))
