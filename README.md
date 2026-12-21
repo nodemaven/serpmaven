@@ -486,7 +486,7 @@ The defaults come from measurements in
 | `-o`, `--output FILE` | stdout | Where the results are written |
 | `--resume` | | Skip the queries the `--output` file already has results for and add to it (jsonl); failed ones are asked again |
 | `--workers N` | 1 | Search on N proxy IPs at once, one browser each, from one list of queries |
-| `--max-per-exit N` | 300 | Queries before a served proxy IP is retired |
+| `--max-per-exit N` | 300 | Results pages a served proxy IP fetches before it is retired; each page of a query counts, since each is a request Google sees |
 | `--restart-every N` | 50 | Results pages the browser rendered before it restarts on the same profile and proxy IP; `0` never |
 | `--no-hybrid` | | Fetch every results page in the browser instead of over HTTP between Google's checks |
 | `--cut-http-pages` | | Experimental: stop reading a results page that comes over HTTP at Google's footer, so the scripts after it are not downloaded |

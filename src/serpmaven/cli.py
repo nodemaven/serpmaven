@@ -268,7 +268,8 @@ def _scraper_options(p: argparse.ArgumentParser) -> None:
         "--max-per-exit",
         type=int,
         default=300,
-        help="queries before a proxy IP is retired even if still served (default 300)",
+        help="results pages a proxy IP fetches before it is retired even if still served; "
+        "every page of a query counts (default 300)",
     )
     p.add_argument(
         "--restart-every",

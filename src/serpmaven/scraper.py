@@ -120,7 +120,8 @@ class Settings:
     pages: int = 1
     #: Each retirement throws away a warm-up worth tens of pages of traffic,
     #: and a served exit keeps being served for hundreds of queries; holds end
-    #: on the exit dropping far more often than on Google refusing it.
+    #: on the exit dropping far more often than on Google refusing it. Counts
+    #: results pages, not queries: each page is a request Google sees.
     max_queries_per_exit: int = 300
     max_exits_per_query: int = 3
     breaker: int = 6
