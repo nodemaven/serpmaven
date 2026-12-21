@@ -8,6 +8,7 @@ from serpmaven.classify import (
     NO_JS,
     NO_RESULTS,
     OK,
+    SIGN_IN,
     SORRY,
     WALL,
     classify,
@@ -31,6 +32,7 @@ SEARCH = "https://www.google.com/search?q=x"
         (SEARCH, pages.NO_RESULTS_PAGE, 200, NO_RESULTS),
         (SEARCH, pages.WALL_PAGE, 200, WALL),
         (SEARCH, pages.NO_JS_PAGE, 200, NO_JS),
+        (SEARCH, pages.SIGN_IN_PAGE, 200, SIGN_IN),
         (SEARCH, "<html><title>Error 403 (Forbidden)!!1</title></html>", 403, BLOCK),
         (SEARCH, "<html><body>something else</body></html>", 200, BLOCK),
     ],
@@ -50,6 +52,14 @@ def test_no_js_scaffold_is_ours_not_a_refusal():
 def test_served_page_with_dormant_consent_panel_is_still_served():
     html = pages.results_page() + '<form action="https://consent.google.com/save"></form>'
     assert classify(SEARCH, html).kind == OK
+
+
+def test_the_sign_in_page_is_neither_served_nor_a_refusal():
+    verdict = classify(SEARCH + "&start=30", pages.SIGN_IN_PAGE)
+    assert not verdict.served and not verdict.refused
+    # A results page carrying the same link (as the header's sign-in button) is served.
+    link = pages.SIGN_IN_PAGE.split("<a ", 1)[1].split("</a>", 1)[0]
+    assert classify(SEARCH, pages.results_page() + f"<a {link}</a>").kind == OK
 
 
 def test_refused_and_served_partition():

@@ -302,6 +302,27 @@ def test_a_refused_later_page_ends_the_query_and_the_exit():
     assert FakeSession.opened[0].closed
 
 
+def test_a_sign_in_page_ends_the_query_but_keeps_the_exit():
+    settings = Settings(pages=5, gap_seconds=(0, 0), dwell_seconds=(0, 0))
+    sign_in = Fetched(SEARCH + "&start=30", 200, pages.SIGN_IN_PAGE)
+    events = []
+    s = scraper([[SERVED, SERVED, SERVED, sign_in, SERVED]], settings, events=events)
+    records = list(s.run(["a", "b"]))
+    assert [(r["search_parameters"]["q"], r["search_parameters"]["page"]) for r in records] == [
+        ("a", 1),
+        ("a", 2),
+        ("a", 3),
+        ("a", 4),
+        ("b", 1),
+    ]
+    assert records[3]["search_metadata"]["status"] == "Error"
+    assert "sign-in" in records[3]["error"]
+    # One exit served both queries; it is retired only when the run ends.
+    assert len(FakeSession.opened) == 1
+    assert [e.get("reason") for e in events if e["event"] == "retired"] == ["run finished"]
+    assert s.stats.exits_refused == 0
+
+
 def test_the_run_closes_its_last_identity():
     list(scraper([[SERVED]]).run(["a"]))
     assert FakeSession.opened[0].closed
