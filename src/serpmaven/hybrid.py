@@ -42,7 +42,7 @@ from .browser import (
     results_url,
     search_page,
 )
-from .classify import classify
+from .classify import SIGN_IN, classify
 from .parse import parse_serp
 
 #: What curl_cffi impersonates when the browser's version cannot be read.
@@ -635,8 +635,7 @@ class HybridSession:
                 return Fetched(str(response.url), response.status_code, "")
         verdict = classify(response.url, html, response.status_code)
         if not verdict.served:
-            self._end_series("check" if verdict.kind == "no_js" else verdict.kind)
-            return None
+            return self._unserved(verdict.kind, response, html, load)
         # "No results" is an answer; an ordinary page without results is not.
         parsed = parse_serp(html) if verdict.kind == "ok" else {}
         if verdict.kind == "ok" and not any(
@@ -657,6 +656,16 @@ class HybridSession:
             html=html,
             timings={"http": load},
         )
+
+    def _unserved(self, kind: str, response: Any, html: str, load: float) -> Fetched | None:
+        """A page over HTTP that is not results. The sign-in page is Google's
+        answer for this page wherever it is asked, so the browser is not sent
+        for it and the scraper ends the query's pages on it; anything else ends
+        the HTTP series and the browser takes the query."""
+        if kind == SIGN_IN:
+            return Fetched(str(response.url), response.status_code, html, timings={"http": load})
+        self._end_series("check" if kind == "no_js" else kind)
+        return None
 
     def _report_names(self, response: Any) -> None:
         """Emit the header names of the run's first page over HTTP."""

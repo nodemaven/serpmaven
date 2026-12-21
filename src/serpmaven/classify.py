@@ -22,6 +22,9 @@ CONSENT = "consent"
 NO_JS = "no_js"
 BLOCK = "block"
 EMPTY = "empty"
+#: Signed out, Google ends a query's pages with a "Sign in to continue" page.
+#: Neither served nor a refusal: the exit served the pages before it.
+SIGN_IN = "sign_in"
 
 #: Google looked at this exit and refused it. Drop the exit.
 REFUSED = frozenset({SORRY, WALL, BLOCK})
@@ -82,6 +85,12 @@ def classify(url: str | None, html: str | None, status: int | None = None) -> Ve
     # a working identity for a query that simply has no results.
     if has_search:
         return Verdict(NO_RESULTS, "search container present, no results in it")
+
+    # From page 4 on, a signed-out search can get a page whose only way on is
+    # signing in to Google and coming back to the search. Retiring the exit on
+    # it would throw away the identity that served the pages before.
+    if "accounts.google.com/servicelogin?continue=https://www.google.com/search" in low:
+        return Verdict(SIGN_IN, "sign-in page instead of further results")
 
     if "consent.google.com" in low:
         return Verdict(CONSENT, "consent wall served inline, no results behind it")

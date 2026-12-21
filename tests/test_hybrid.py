@@ -329,6 +329,15 @@ def test_a_browser_refused_on_the_way_to_the_loader_says_so():
     assert s.next_page() is refused and s.inner.more == []
 
 
+def test_a_sign_in_page_over_http_is_returned_without_asking_the_browser():
+    inner = Inner()
+    inner.signed_out = False  # Google's own page 4 is asked, as for a profile
+    s, _ = third_page(pages.SIGN_IN_PAGE, inner=inner)
+    fourth = s.next_page()
+    assert fourth.html == pages.SIGN_IN_PAGE
+    assert inner.opened == [] and inner.more == []
+
+
 def test_a_signed_in_profile_keeps_googles_own_next_pages():
     inner = Inner()
     inner.signed_out = False

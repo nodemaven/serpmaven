@@ -33,7 +33,7 @@ from typing import Any
 
 from . import browser, engines, quality
 from . import warmup as ladder
-from .classify import Verdict, classify
+from .classify import SIGN_IN, Verdict, classify
 
 # Split out of this module; imported here so `serpmaven.scraper` keeps them.
 from .donors import DONOR_REFUSALS, DONOR_SLOTS, KEEP_HOURS, RENEW_EVERY, Donors  # noqa: F401
@@ -972,6 +972,11 @@ class Scraper:
             verdict = classify(fetched.url, fetched.html, fetched.status)
             self._event("query", identity, q=query, page=page, verdict=verdict.kind)
             saved = self._keep(fetched, query, page, verdict)
+            if verdict.kind == SIGN_IN:
+                # The end of what Google serves signed out: the query stops
+                # here and the exit is kept.
+                yield self._failed(query, page, verdict, verdict.reason, identity)
+                return
             if not verdict.served:
                 self.stats.exits_refused += verdict.refused
                 record = self._failed(query, page, verdict, verdict.reason, identity)
