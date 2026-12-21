@@ -128,6 +128,25 @@ def test_replay_headers_keep_chromiums_order_and_swap_the_cookie():
     assert dict(out)["cookie"] == "NEW=2"
 
 
+def test_replay_headers_leave_out_the_browsers_compression_dictionaries():
+    request = {
+        "headers": [
+            (":method", "GET"),
+            ("accept-encoding", "gzip, deflate, br, zstd, dcb, dcz"),
+            ("available-dictionary", ":pZGm1Av0IEBKARczz7exkNYsZb8LzaMrV7J32a2fFG4=:"),
+            ("dictionary-id", '"d1"'),
+            ("user-agent", "Mozilla/5.0 Chrome/156"),
+        ],
+        "response": [],
+    }
+    out = hybrid.replay_headers(request, "A=1")
+    assert [n for n, _ in out] == ["accept-encoding", "user-agent", "cookie"]
+    assert dict(out)["accept-encoding"] == "gzip, deflate, br, zstd"
+    # Without dictionaries the value is left exactly as Chromium sent it.
+    plain = {"headers": [("accept-encoding", "gzip, deflate, br, zstd")], "response": []}
+    assert hybrid.replay_headers(plain, "")[0] == ("accept-encoding", "gzip, deflate, br, zstd")
+
+
 def test_fold_cookies_updates_adds_and_drops():
     cookie = hybrid.fold_cookies("A=1; B=2", ["A=9; Path=/", "C=3", "B=x; Max-Age=0"])
     assert cookie == "A=9; C=3"
