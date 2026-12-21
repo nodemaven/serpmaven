@@ -71,8 +71,9 @@ _HELD = re.compile(r'<meta[^>]*content="(\d+);url=(/goto\?[^"]+)"')
 _HELD_DELAY = re.compile(r"\bdelayMillis=(\d+)")
 _HELD_CONTINUE = re.compile(r"\bautoContinueMillis=(\d+)")
 _HELD_GOTO = re.compile(r"\bredirectUrl='(/goto\?[^']+)'")
-#: A non-empty challenge has to be computed by the page's script; waiting alone
-#: does not pass it.
+#: The page's slot for a computed challenge. Filled or empty, the same /goto
+#: asked again after the page's delay is answered with the destination, so a
+#: filled one is waited out like any hold and only counted apart.
 _HELD_CHALLENGE = re.compile(r"\bchallengeString='([^']*)'")
 #: Waits out a held link's delay; replaced in tests.
 _sleep = time.sleep
@@ -126,18 +127,15 @@ def _js_unescape(text: str) -> str:
 
 def held_refresh(body: str) -> tuple[int, str] | None:
     """The delay in seconds and the /goto path of Google's "Verifying your
-    request" page, or None when `body` is not that page or asks for a challenge
-    that waiting does not pass. The page names them in a refresh tag, or only in
-    its script."""
+    request" page, or None when `body` is not that page. The page names them in
+    a refresh tag, or only in its script; a page that also carries a challenge
+    is read the same way (see `held_challenge`)."""
     if "/goto?" not in body:
         return None
     if match := _HELD.search(body):
         return int(match.group(1)), html.unescape(match.group(2))
     goto, delay = _HELD_GOTO.search(body), _HELD_DELAY.search(body)
     if not goto or not delay:
-        return None
-    challenge = _HELD_CHALLENGE.search(body)
-    if challenge and challenge.group(1):
         return None
     more = _HELD_CONTINUE.search(body)
     millis = int(delay.group(1)) + (int(more.group(1)) if more else 0)
@@ -160,6 +158,7 @@ OUTCOMES = (
     "held_resolved",
     "held_unresolved",
     "challenge",
+    "challenge_resolved",
     "refused",
     "error",
 )
@@ -225,7 +224,8 @@ class LinkResolver:
         self.failed = 0
         #: How lookups ended, by kind (see `OUTCOMES`): a ping that answered with
         #: nothing, a link held on the "Verifying your request" page and what came
-        #: of it, a challenge that waiting does not pass, a refusal, an error.
+        #: of it, a held page that carried a challenge and how many of those
+        #: resolved, a refusal, an error.
         self.outcomes: Counter[str] = Counter()
         #: Called with the challenge's length when a held page asks for one.
         self.on_challenge: Callable[[int], None] | None = None
@@ -369,12 +369,12 @@ class LinkResolver:
                 if held:  # links already held are not asked again on this exit
                     self._note("held_unresolved", len(held))
                 return False  # refused, or an error: nothing more from this exit
-            link, hold, ping_was_empty = asked
+            link, hold, ping_was_empty, challenged = asked
             pings_empty = pings_empty or ping_was_empty
             state["pings_empty"] = pings_empty
             if hold is not None and hold[0] <= HELD_WAIT_MAX_S:
                 self._note("held")
-                held.append((time.monotonic() + hold[0], result, hold[1], 1))
+                held.append((time.monotonic() + hold[0], result, hold[1], 1, challenged))
             elif link or time.monotonic() < deadline:
                 self._count(result, link)
             else:
@@ -386,12 +386,13 @@ class LinkResolver:
         paths: list[str],
         get: Callable[[str, float], tuple[int, str, str] | None],
         deadline: float,
-    ) -> tuple[str | None, tuple[int, str] | None, bool] | None:
+    ) -> tuple[str | None, tuple[int, str] | None, bool, bool] | None:
         """Ask `paths` in turn (a ping, then the /goto) until one names a
-        destination or a hold. Returns the link, the hold and whether the first
-        path, a ping, answered with an empty body; None on a refusal or an
-        error. Stops early, with neither, once the budget is spent."""
-        link, hold, empty = None, None, False
+        destination or a hold. Returns the link, the hold, whether the first
+        path, a ping, answered with an empty body, and whether the hold carried
+        a challenge; None on a refusal or an error. Stops early, with neither,
+        once the budget is spent."""
+        link, hold, empty, challenged = None, None, False, False
         for i, path in enumerate(paths):
             # Capped: on some clock readings (t + budget) - t comes out a hair
             # above the budget in floating point.
@@ -403,17 +404,19 @@ class LinkResolver:
                 self._note("error" if answer is None else "refused")
                 return None
             link, hold = _read(answer)
+            if hold:
+                challenged = self._challenge(answer[2])
             if link or hold:
                 break
             self._challenge(answer[2])
             if i == 0 and len(paths) > 1 and 200 <= answer[0] < 300 and not answer[2].strip():
                 self._note("ping_empty")
                 empty = True
-        return link, hold, empty
+        return link, hold, empty, challenged
 
     def _follow_held(
         self,
-        held: list[tuple[float, dict[str, Any], str, int]],
+        held: list[tuple[float, dict[str, Any], str, int, bool]],
         get: Callable[[str, float], tuple[int, str, str] | None],
     ) -> bool:
         """Ask each held link's /goto again once its refresh delay has passed,
@@ -423,10 +426,10 @@ class LinkResolver:
         deadline = time.monotonic() + HELD_BUDGET_S
         while held:
             held.sort(key=lambda item: item[0])
-            due, result, path, round_ = held.pop(0)
+            due, result, path, round_, challenged = held.pop(0)
             ask_at = due + HELD_MARGIN_S
             if ask_at >= deadline:
-                for _, rest, _, _ in [(due, result, path, round_), *held]:
+                for _, rest, _, _, _ in [(due, result, path, round_, challenged), *held]:
                     self._note("held_unresolved")
                     self._count(rest, None)
                 return True
@@ -443,12 +446,16 @@ class LinkResolver:
             elif status == 200:
                 link = ping_destination(body)
                 hold = None if link else held_refresh(body)
+                if hold is not None:
+                    challenged = self._challenge(body) or challenged
                 if hold is not None and hold[0] <= HELD_WAIT_MAX_S and round_ < HELD_ROUNDS:
-                    held.append((time.monotonic() + hold[0], result, hold[1], round_ + 1))
+                    held.append(
+                        (time.monotonic() + hold[0], result, hold[1], round_ + 1, challenged)
+                    )
                     continue
-                if not link and hold is None:
-                    self._challenge(body)
             self._note("held_resolved" if link else "held_unresolved")
+            if link and challenged:
+                self._note("challenge_resolved")
             self._count(result, link)
         return True
 
@@ -456,14 +463,16 @@ class LinkResolver:
         with self._lock:
             self.outcomes[kind] += n
 
-    def _challenge(self, body: str) -> None:
-        """Count a held page that asks for a challenge, and report its length."""
+    def _challenge(self, body: str) -> bool:
+        """Count a held page that asks for a challenge, and report its length.
+        Returns whether `body` carried one."""
         length = held_challenge(body)
         if length is None:
-            return
+            return False
         self._note("challenge")
         if self.on_challenge is not None:
             self.on_challenge(length)
+        return True
 
     def _count(self, result: dict[str, Any], link: str | None) -> None:
         with self._lock:
