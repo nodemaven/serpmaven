@@ -96,6 +96,23 @@ def _account_refusal(relay: Any) -> str | None:
     return None
 
 
+def _result_key(result: dict[str, Any]) -> tuple[str, str]:
+    """What makes two organic results the same one across a query's pages: the
+    links themselves can differ (a /goto token is per page)."""
+    return (result.get("title") or "", result.get("displayed_link") or result.get("link") or "")
+
+
+def _drop_repeats(parsed: dict[str, Any], seen: set[tuple[str, str]]) -> int:
+    """Leave out of `parsed` the organic results already in `seen`, number the
+    rest from 1 again, and return how many were left out."""
+    organic = parsed.get("organic_results") or []
+    kept = [r for r in organic if _result_key(r) not in seen]
+    for position, result in enumerate(kept, 1):
+        result["position"] = position
+    parsed["organic_results"] = kept
+    return len(organic) - len(kept)
+
+
 @dataclass
 class Settings:
     engine: str = engines.DEFAULT_ENGINE
@@ -812,14 +829,17 @@ class Scraper:
             self._event("query", identity, q=query, page=1, verdict=verdict.kind)
             saved = self._keep(fetched, query, 1, verdict)
             if verdict.served:
-                record = self._served(query, 1, fetched, verdict, identity, started, before, saved)
+                seen: set[tuple[str, str]] = set()
+                record = self._served(
+                    query, 1, fetched, verdict, identity, started, before, saved, seen=seen
+                )
                 if self._poisoned(identity, query, record):
                     self._drop_poisoned(record)
                     last_verdict, last_error = None, "results unrelated to the query"
                     continue
                 self._count_served(identity, more)
                 yield record
-                yield from self._more_pages(query, identity)
+                yield from self._more_pages(query, identity, seen)
                 self._after_query(identity, more, settle)
                 return
             last_verdict, last_error = verdict, None
@@ -956,7 +976,15 @@ class Scraper:
         if self._identity is identity and capped:
             self._retire("query cap reached")
 
-    def _more_pages(self, query: str, identity: Identity) -> Iterator[dict[str, Any]]:
+    def _more_pages(
+        self, query: str, identity: Identity, seen: set[tuple[str, str]] | None = None
+    ) -> Iterator[dict[str, Any]]:
+        """Pages 2 and on of `query`. `seen` holds the results of its earlier
+        pages: past Google's sign-in page the results come from its "More
+        results" loader, whose list overlaps the pages before, so a result
+        already given is left out there."""
+        seen = set() if seen is None else seen
+        signed_out = getattr(identity.session, "signed_out", True)
         for page in range(2, self.settings.pages + 1):
             self._sleep(self._rng.uniform(*self.settings.gap_seconds))
             started, before = time.monotonic(), identity.open_window()
@@ -983,7 +1011,18 @@ class Scraper:
                 self._retire(verdict.kind)
                 yield record
                 return
-            record = self._served(query, page, fetched, verdict, identity, started, before, saved)
+            record = self._served(
+                query,
+                page,
+                fetched,
+                verdict,
+                identity,
+                started,
+                before,
+                saved,
+                seen=seen,
+                drop_repeats=signed_out and (page - 1) * 10 >= browser.SIGN_IN_FROM,
+            )
             if self._poisoned(identity, query, record):
                 # Later pages are judged like the first: a poisoned page 2
                 # ends the query's pages and the exit, and is not returned.
@@ -1025,7 +1064,17 @@ class Scraper:
         return str(path)
 
     def _served(
-        self, query, page, fetched, verdict, identity, started, before, saved=None
+        self,
+        query,
+        page,
+        fetched,
+        verdict,
+        identity,
+        started,
+        before,
+        saved=None,
+        seen: set[tuple[str, str]] | None = None,
+        drop_repeats: bool = False,
     ) -> dict[str, Any]:
         after = identity.bytes()
         identity.close_window()
@@ -1036,6 +1085,9 @@ class Scraper:
         mark = time.monotonic()
         parsed = parse_serp(fetched.html)
         timings["parse"] = round(time.monotonic() - mark, 2)
+        repeats = _drop_repeats(parsed, seen) if drop_repeats and seen is not None else 0
+        if seen is not None:
+            seen.update(_result_key(r) for r in parsed.get("organic_results") or [])
         if "http" in timings:
             self.stats.pages_http += 1
         else:
@@ -1054,6 +1106,8 @@ class Scraper:
             timings=timings,
         )
         record["search_metadata"]["fetched_with"] = "http" if "http" in timings else "browser"
+        if repeats:
+            record["search_metadata"]["repeats_dropped"] = repeats
         if saved:
             record["search_metadata"]["raw_html_file"] = saved
         resolver = self._links()

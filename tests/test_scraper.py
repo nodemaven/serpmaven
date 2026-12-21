@@ -323,6 +323,33 @@ def test_a_sign_in_page_ends_the_query_but_keeps_the_exit():
     assert s.stats.exits_refused == 0
 
 
+def _organic(record):
+    return [(r["position"], r["title"]) for r in record.get("organic_results") or []]
+
+
+def test_past_the_sign_in_page_results_already_given_are_left_out():
+    settings = Settings(pages=5, gap_seconds=(0, 0), dwell_seconds=(0, 0))
+    fresh = Fetched(SEARCH, 200, pages.results_page().replace("Unresolvable result", "Fresh"))
+    records = list(scraper([[SERVED, SERVED, SERVED, fresh, SERVED]], settings).run(["a"]))
+    # Pages 2 and 3 are Google's own and stay as served, repeats and all.
+    assert _organic(records[1]) == _organic(records[0]) and len(_organic(records[0])) == 3
+    assert "repeats_dropped" not in records[2]["search_metadata"]
+    # From page 4 on (the loader's list) only results not given before remain.
+    assert _organic(records[3]) == [(1, "Fresh")]
+    assert records[3]["search_metadata"]["repeats_dropped"] == 2
+    assert _organic(records[4]) == []
+    assert records[4]["search_metadata"]["repeats_dropped"] == 3
+    assert all(r["search_metadata"]["status"] == "Success" for r in records)
+
+
+def test_a_signed_in_profile_gets_its_later_pages_as_served(monkeypatch):
+    monkeypatch.setattr(FakeSession, "signed_out", False, raising=False)
+    settings = Settings(pages=4, gap_seconds=(0, 0), dwell_seconds=(0, 0))
+    records = list(scraper([[SERVED] * 4], settings).run(["a"]))
+    assert _organic(records[3]) == _organic(records[0])
+    assert "repeats_dropped" not in records[3]["search_metadata"]
+
+
 def test_the_run_closes_its_last_identity():
     list(scraper([[SERVED]]).run(["a"]))
     assert FakeSession.opened[0].closed

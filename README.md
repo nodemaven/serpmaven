@@ -505,7 +505,7 @@ The defaults come from measurements in
 | `--warmup` | `L3` | Pages a fresh proxy IP opens before its first query: `L3`, `light` (without Google Trends: much less traffic, served on the first query less often), `L2`, `L1`, `off` |
 | `--spare N` | 0 | Proxy IPs warmed in the background so a retired one is replaced at once; each costs a warm-up |
 | `--gap LOW,HIGH` | 2,5 | Seconds between queries on one proxy IP |
-| `--pages N` | 1 | Result pages per query. Signed out, Google asks to sign in from page 4 on; those pages are read through its own "More results" loader, which has no `--lean` filter and can repeat a few results of pages 1 to 3 |
+| `--pages N` | 1 | Result pages per query. Signed out, Google asks to sign in from page 4 on; those pages are read through its own "More results" loader, which has no `--lean` filter; results it repeats from earlier pages are left out (`repeats_dropped` in the record) |
 | `--format` | from `-o`, else `jsonl` | `jsonl`, `json` or `csv`; `-o results.csv` picks `csv` by itself |
 | `--patient MINUTES` | `0` (stop) | When Google refuses proxy IPs until the run stops, wait and go on with the queries left, up to 3 times; a query cut short is asked again from its first page, so its earlier pages appear twice in the output |
 | `--price-per-gb` | | Your proxy price, to print the cost per 1000 pages |
