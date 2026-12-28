@@ -35,7 +35,7 @@ dependencies = [
     # the browser build is part of what Google sees. 1.64.3 is Chromium 156; a
     # new pin replaces the old one only after both ran side by side on Google.
     "patchright==1.64.3",
-    "lxml>=5",
+    "lxml>=6.1",
     # Results pages over HTTP between the browser's checks (see `hybrid`):
     # Chromium's TLS and HTTP/2 fingerprint. Pinned for the same reason as
     # patchright: what it impersonates is part of what Google sees.
