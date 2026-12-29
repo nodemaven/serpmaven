@@ -4,6 +4,9 @@ Built by hand rather than saved from Google: a saved results page carries the
 location of the exit it was fetched from, which is not something to commit.
 """
 
+import html
+import json
+
 GOTO_A = "CAESdQHrOzAVat9YfzzCS78CJFjg4kgZKige7dVy07UiYTbvGT"
 GOTO_B = "CAESiwEB6zswFVamDUs51KMKO7m25UC"
 
@@ -39,6 +42,55 @@ def ai_overview_block(answer: str = AI_ANSWER) -> str:
         "<div>AI responses may include mistakes. <a>Learn more</a></div>"
         "<div>Show more</div></div></div>"
     )
+
+
+def _data_comment(value: object) -> str:
+    """Data Google leaves in a comment: HTML-escaped JSON after a short marker."""
+    return f"<!--TgQPHd|||{html.escape(json.dumps(value))}-->"
+
+
+def _js_string(markup: str) -> str:
+    return markup.replace("\\", "\\\\").replace('"', '\\"').replace("<", "\\x3c")
+
+
+def ai_overview_with_references(
+    *,
+    listed: list[str] | None = None,
+    container: str = "aio_41",
+) -> str:
+    """An AI Overview with its sources: two cards in the block, and the
+    full list in a script that fills an element of the block."""
+    if listed is None:
+        listed = [
+            "swim.example",
+            "video.example",
+            "pool.example",
+            "video.example",
+            "coach.example",
+        ]
+    icon = "https://t0.gstatic.com/faviconV2?url=x"
+    cards = [
+        ("Swimming & you", "How to float.", "https://www.swim.example", "/goto?url=CARD1"),
+        ("Pool guide", "Lanes.", "https://pool.example", "/goto?url=CARD2"),
+    ]
+    data = "".join(
+        _data_comment([["uuid", [title, snippet, icon, site, ["S"], goto, None, 0]], [0]])
+        for title, snippet, site, goto in cards
+    )
+    items = "".join(
+        f'<li><a href="/goto?url=LIST{n}"></a><div><div>{site}</div></div></li>'
+        for n, site in enumerate(listed)
+    )
+    script = (
+        "<script>[[{id:'"
+        + container
+        + "'},function(){jsl.dh(this.id,\""
+        + _js_string(f'<div style="display:none"><ul>{items}</ul></div>')
+        + '");}]]</script>'
+    )
+    block = ai_overview_block()
+    inner = f'{data}<div id="aio_41"></div>'
+    return block.removesuffix("</div>") + inner + "</div>" + (script if listed else "")
 
 
 def _place(name: str, stars: str, count: str, facts: str, address: str, quote: str = "") -> str:

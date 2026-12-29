@@ -2,8 +2,8 @@
 
 Field names follow the usual SERP API JSON.
 
-`ai_overview` is the AI Overview's text when the page carries one; its source
-links are loaded by script after the page and are not part of it.
+`ai_overview` is the AI Overview's text and its sources (`references`) when the
+page carries one.
 
 `local_results` are the places in the map pack of a local query: name, rating,
 review count, and the lines Google prints under them (price, type, address,
@@ -25,6 +25,8 @@ from urllib.parse import parse_qs, urljoin, urlsplit
 
 from lxml import html as lxml_html
 
+from .references import overview_references
+
 GOOGLE = "https://www.google.com"
 
 # In the inline JSON a result reads `..."/goto?url=<token>"],["<destination>",...`.
@@ -45,7 +47,7 @@ def parse_serp(page: str, *, base_url: str = GOOGLE) -> dict[str, Any]:
         "related_questions": _related_questions(root),
         "related_searches": _related_searches(root, base_url),
         "pagination": _pagination(root, base_url),
-        "ai_overview": _ai_overview(root),
+        "ai_overview": _ai_overview(root, base_url),
         "local_results": _local_results(root),
     }
 
@@ -204,12 +206,12 @@ _AI_CHROME = (
 _AI_MIN_TEXT = 200
 
 
-def _ai_overview(root) -> dict[str, Any]:
-    """The AI Overview's text, or {} when the page has none.
+def _ai_overview(root, base_url: str) -> dict[str, Any]:
+    """The AI Overview's text and sources, or {} when the page has none.
 
     Found by its visible "AI Overview" heading rather than by class names, which
     Google renames: the block is the nearest ancestor of the heading that holds
-    real text. Source links load later by script and are not in the page.
+    real text.
     """
     heading = next(
         (
@@ -238,7 +240,9 @@ def _ai_overview(root) -> dict[str, Any]:
     else:
         return {}
     text = _overview_text(block)
-    return {"text": text} if len(text) >= _AI_MIN_TEXT else {}
+    if len(text) < _AI_MIN_TEXT:
+        return {}
+    return {"text": text, "references": overview_references(root, heading, base_url)}
 
 
 def _overview_text(block) -> str:

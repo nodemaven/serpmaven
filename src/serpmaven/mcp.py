@@ -90,6 +90,14 @@ TOOL = {
 }
 
 
+def _source(reference: dict[str, Any]) -> dict[str, Any]:
+    """An AI Overview source as agents need it: its title, and its link or site."""
+    out = {"title": reference["title"]} if reference.get("title") else {}
+    if reference.get("link"):
+        return {**out, "link": reference["link"]}
+    return {**out, "site": reference["source"]}
+
+
 def compact(records: list[dict[str, Any]]) -> dict[str, Any]:
     """What a model needs from the records, without the SERP API bookkeeping.
 
@@ -115,9 +123,11 @@ def compact(records: list[dict[str, Any]]) -> dict[str, Any]:
             if "link" not in result and site:
                 result["site"] = site
             out["results"].append(result)
-        overview = (record.get("ai_overview") or {}).get("text")
-        if overview and "ai_overview" not in out:
-            out["ai_overview"] = overview
+        overview = record.get("ai_overview") or {}
+        if overview.get("text") and "ai_overview" not in out:
+            out["ai_overview"] = overview["text"]
+            if sources := [_source(r) for r in overview.get("references") or []]:
+                out["ai_overview_sources"] = sources
         places = record.get("local_results") or []
         if places and "places" not in out:
             keep = ("title", "rating", "reviews", "type", "address", "phone", "hours")

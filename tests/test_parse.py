@@ -1,6 +1,8 @@
 import pages
+import pytest
 
 from serpmaven.parse import parse_serp, resolve_goto
+from serpmaven.references import _list_items, _unescape
 
 
 def test_organic_results_in_page_order_without_people_also_ask():
@@ -130,7 +132,7 @@ def test_fallback_does_not_cross_into_the_next_entry():
 def test_ai_overview_text_without_heading_label_interface_or_script():
     page = pages.results_page(ai_overview=pages.ai_overview_block())
     parsed = parse_serp(page)
-    assert parsed["ai_overview"] == {"text": pages.AI_ANSWER}
+    assert parsed["ai_overview"]["text"] == pages.AI_ANSWER
     assert len(parsed["organic_results"]) == 3
 
 
@@ -140,13 +142,13 @@ def test_ai_overview_leaves_out_the_ai_mode_replied_label():
         '<h3 class="MheKwc">AI Mode replied:</h3>',
     )
     parsed = parse_serp(pages.results_page(ai_overview=block))
-    assert parsed["ai_overview"] == {"text": pages.AI_ANSWER}
+    assert parsed["ai_overview"]["text"] == pages.AI_ANSWER
 
 
 def test_an_answer_that_starts_like_the_label_is_kept():
     answer = "AI Mode replaces the classic results page for some queries. " + pages.AI_ANSWER
     parsed = parse_serp(pages.results_page(ai_overview=pages.ai_overview_block(answer)))
-    assert parsed["ai_overview"] == {"text": answer}
+    assert parsed["ai_overview"]["text"] == answer
 
 
 def test_the_replied_label_goes_but_an_answer_in_its_element_stays():
@@ -162,7 +164,7 @@ def test_the_replied_label_goes_but_an_answer_in_its_element_stays():
         )
     )
     parsed = parse_serp(pages.results_page(ai_overview=block))
-    assert parsed["ai_overview"] == {"text": pages.AI_ANSWER}
+    assert parsed["ai_overview"]["text"] == pages.AI_ANSWER
 
 
 def test_a_label_with_a_no_break_space_is_left_out():
@@ -171,7 +173,7 @@ def test_a_label_with_a_no_break_space_is_left_out():
         '<h3 class="MheKwc">AI Mode\u00a0replied:</h3>',
     )
     parsed = parse_serp(pages.results_page(ai_overview=block))
-    assert parsed["ai_overview"] == {"text": pages.AI_ANSWER}
+    assert parsed["ai_overview"]["text"] == pages.AI_ANSWER
 
 
 def test_the_label_does_not_count_towards_the_length_of_an_inner_block():
@@ -301,3 +303,80 @@ def test_ai_overview_leaves_out_the_share_and_feedback_panels():
     )
     text = parse_serp(pages.results_page(ai_overview=block))["ai_overview"]["text"]
     assert text == pages.AI_ANSWER
+
+
+def _references(**kwargs):
+    block = pages.ai_overview_with_references(**kwargs)
+    return parse_serp(pages.results_page(ai_overview=block))["ai_overview"]["references"]
+
+
+def test_ai_overview_references_come_from_the_full_list_in_google_order():
+    references = _references()
+    assert [r["position"] for r in references] == [1, 2, 3, 4, 5]
+    assert [r["source"] for r in references] == [
+        "swim.example",
+        "video.example",
+        "pool.example",
+        "video.example",
+        "coach.example",
+    ]
+    assert all(r["redirect_link"].startswith("https://www.google.com/goto?") for r in references)
+
+
+def test_a_reference_takes_its_title_and_snippet_from_the_only_card_of_its_site():
+    first, _, pool, _, coach = _references()
+    assert first["title"] == "Swimming & you"
+    assert first["snippet"] == "How to float."
+    assert first["link"] is None
+    assert pool["title"] == "Pool guide"
+    assert "title" not in coach
+
+
+def test_references_of_a_site_named_twice_are_not_matched():
+    _, video, _, second, _ = _references()
+    assert "title" not in video and "title" not in second
+
+
+def test_a_card_missing_from_the_list_is_added_after_it():
+    references = _references(listed=["coach.example", "swim.example"])
+    assert [r["source"] for r in references] == ["coach.example", "swim.example", "pool.example"]
+    assert references[-1] == {
+        "position": 3,
+        "title": "Pool guide",
+        "snippet": "Lanes.",
+        "source": "pool.example",
+        "link": None,
+        "redirect_link": "https://www.google.com/goto?url=CARD2",
+    }
+
+
+def test_without_the_full_list_the_cards_are_the_references():
+    references = _references(listed=[])
+    assert [r["source"] for r in references] == ["swim.example", "pool.example"]
+    assert references[0]["title"] == "Swimming & you"
+
+
+def test_a_list_that_fills_an_element_outside_the_overview_is_ignored():
+    references = _references(container="elsewhere")
+    assert [r["source"] for r in references] == ["swim.example", "pool.example"]
+
+
+def test_ai_overview_without_sources_has_no_references():
+    page = pages.results_page(ai_overview=pages.ai_overview_block())
+    assert parse_serp(page)["ai_overview"]["references"] == []
+
+
+def test_broken_source_data_does_not_break_the_overview():
+    block = pages.ai_overview_with_references().replace("|||[[", "|||[[[")
+    overview = parse_serp(pages.results_page(ai_overview=block))["ai_overview"]
+    assert overview["text"] == pages.AI_ANSWER
+    assert len(overview["references"]) == 5
+
+
+@pytest.mark.parametrize("markup", ['<html data-url="/goto?url=X"></html>', "<!DOCTYPE html>", ""])
+def test_a_source_list_that_is_not_a_fragment_has_no_items(markup):
+    assert _list_items(markup) == []
+
+
+def test_every_javascript_escape_is_decoded():
+    assert _unescape(r"\x3cli\u003e\r\n\t\b\f\v\0\"\/") == '<li>\r\n\t\b\f\v\0"/'
