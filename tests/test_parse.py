@@ -379,4 +379,5 @@ def test_a_source_list_that_is_not_a_fragment_has_no_items(markup):
 
 
 def test_every_javascript_escape_is_decoded():
+    assert _unescape(r"\u{54}\u{1F600}\u{000054}\u{110000}") == "T\U0001f600Tu{110000}"
     assert _unescape(r"\x3cli\u003e\r\n\t\b\f\v\0\"\/") == '<li>\r\n\t\b\f\v\0"/'

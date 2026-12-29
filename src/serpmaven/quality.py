@@ -21,6 +21,12 @@ POISON_RELEVANCE = 0.2
 POISON_HITS = 3
 POISON_WINDOW = 5
 MIN_WORDS = 2
+#: A full results page lists this many related searches; one with fewer usually
+#: comes with thin organic results. An exit with `THIN_HITS` such pages among its
+#: last `THIN_WINDOW` gets thin results on its other pages too.
+FULL_RELATED = 8
+THIN_HITS = 2
+THIN_WINDOW = 5
 STOP_WORDS = frozenset(
     "how to the a an of for and in on is what are best with do does you your my can i vs".split()
 )

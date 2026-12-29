@@ -326,6 +326,12 @@ def _scraper_options(p: argparse.ArgumentParser) -> None:
         "footer; the scripts after it are not downloaded",
     )
     p.add_argument(
+        "--no-web-refill",
+        action="store_true",
+        help="keep a thin page's own organic results; by default they are asked again from "
+        "Google's Web results over HTTP, and the other blocks stay the page's own",
+    )
+    p.add_argument(
         "--cookies",
         metavar="FILE",
         action="append",
@@ -610,6 +616,7 @@ def _settings(args, *, pages: int = 1, worker: int | None = None) -> Settings:
         use_relay=not args.no_relay,
         hybrid=not args.no_hybrid,
         cut_http_pages=args.cut_http_pages,
+        web_refill=not args.no_web_refill,
         save_html=_html_dir(args.save_html, worker),
         resolve_links=not args.no_resolve_links,
         links=args.links,

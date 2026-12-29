@@ -1918,3 +1918,123 @@ def test_the_summary_reads_live_outcomes_under_the_resolver_lock():
     # The open resolver's counts are in the same summary as its outcomes.
     assert (summary["links_resolved"], summary["links_failed"]) == (6, 1)
     assert live.held_during_copy is True
+
+
+def _page(titles, related=8, overview=""):
+    """A results page with these organic titles and this many related searches."""
+    page = pages.results_page(ai_overview=overview)
+    organic = "".join(
+        f'<div class="MjjYud"><div class="tF2Cxc"><a href="https://site{n}.example/"><h3>{t}</h3>'
+        "</a></div></div>"
+        for n, t in enumerate(titles)
+    )
+    links = "".join(
+        f'<a class="ngTNl" href="/search?q=related+{n}">related {n}</a>' for n in range(related)
+    )
+    start, end = page.index('<div id="bres">'), page.index("</div>", page.index('<div id="bres">'))
+    page = page[:start] + f'<div id="bres">{links}' + page[end:]
+    rso = page.index(">", page.index('id="rso"')) + 1
+    return page[:rso] + organic + page[rso:]
+
+
+class RefillSession(FakeSession):
+    """A session whose Web results are scripted: a page, None or an exception."""
+
+    web = _page(["Pizza in New York from the web"])
+
+    def web_results(self, query, page=1):
+        self.__dict__.setdefault("asked", []).append((query, page))
+        self._spend(PAGE_BYTES, GOOGLE_HOST)
+        if isinstance(self.web, Exception):
+            raise self.web
+        return self.web and Fetched(SEARCH, 200, self.web, timings={"http": 0.5})
+
+
+def _refill_run(script, queries, web=RefillSession.web, events=None, **settings):
+    cls = type("Session", (RefillSession,), {"web": web})
+    s = scraper(
+        [[Fetched(SEARCH, 200, page) for page in script]],
+        Settings(gap_seconds=(0, 0), dwell_seconds=(0, 0), **settings),
+        cls=cls,
+        events=events,
+    )
+    records = list(s.run(queries))
+    return s, records, getattr(FakeSession.opened[0], "asked", [])
+
+
+THIN = _page(["Pizza in New York"], related=3, overview=pages.ai_overview_block())
+FULL = _page(["Pizza in New York"])
+
+
+def _first(record):
+    return record["organic_results"][0]["title"]
+
+
+def test_a_thin_page_takes_its_organic_results_from_the_web_results():
+    s, records, asked = _refill_run([THIN], ["pizza new york"])
+    assert asked == [("pizza new york", 1)]
+    assert _first(records[0]) == "Pizza in New York from the web"
+    assert records[0]["ai_overview"]["text"] == pages.AI_ANSWER
+    assert len(records[0]["related_searches"]) == 3
+    meta = records[0]["search_metadata"]
+    assert meta["organic_from"] == "web_results" and meta["timings"]["web_results"] == 0.5
+    assert records[0]["exit"]["bytes"] == 2 * PAGE_BYTES
+    assert s.stats.summary()["pages_refilled"] == 1 and s.stats.pages_served == 1
+
+
+def test_a_full_page_keeps_its_own_results_until_the_exit_shows_thin_ones():
+    queries = [f"pizza new york {n}" for n in range(4)]
+    _, records, asked = _refill_run([FULL, THIN, THIN, FULL], queries)
+    assert [q for q, _ in asked] == queries[1:]
+    assert "organic_from" not in records[0]["search_metadata"]
+
+
+@pytest.mark.parametrize("options", [{"web_refill": False}, {"lean": True}])
+def test_web_results_are_not_asked_when_turned_off_or_already_shown(options):
+    _, records, asked = _refill_run([THIN], ["pizza new york"], **options)
+    assert asked == [] and _first(records[0]) == "Pizza in New York"
+
+
+@pytest.mark.parametrize(
+    "web", [None, RuntimeError("browser gone"), _page(["Knitting", "Chess", "Tax law"] * 6)]
+)
+def test_a_page_keeps_its_results_when_the_web_results_do_not_help(web):
+    events = []
+    s, records, _ = _refill_run([THIN], ["pizza new york"], web=web, events=events)
+    assert _first(records[0]) == "Pizza in New York" and s.stats.pages_refilled == 0
+    assert "organic_from" not in records[0]["search_metadata"]
+    failed = [e for e in events if e["event"] == "web_results_failed"]
+    assert len(failed) == isinstance(web, Exception)
+
+
+def test_later_pages_follow_the_first_page_and_repeat_nothing():
+    _, records, asked = _refill_run([THIN, FULL], ["pizza new york"], pages=2)
+    assert asked == [("pizza new york", 1), ("pizza new york", 2)]
+    # The second page's Web results are the first's again here, so none is new.
+    assert records[1]["search_metadata"]["repeats_dropped"] > 0
+    _, _, asked = _refill_run([FULL, THIN], ["pizza new york"], pages=2)
+    assert asked == []
+
+
+def test_save_html_keeps_the_web_results_page_too(tmp_path):
+    _, records, _ = _refill_run([THIN], ["pizza new york"], save_html=str(tmp_path))
+    meta = records[0]["search_metadata"]
+    assert meta["raw_html_file"].endswith("_p1.html.gz")
+    assert meta["web_results_html_file"].endswith("_p1_web.html.gz")
+    assert len(list(tmp_path.iterdir())) == 2
+
+
+def test_the_next_query_decides_for_itself():
+    _, _, asked = _refill_run([THIN, FULL, FULL, FULL], ["pizza new york", "pizza rome"], pages=2)
+    assert asked == [("pizza new york", 1), ("pizza new york", 2)]
+
+
+def test_links_are_looked_up_in_the_page_the_results_came_from(monkeypatch):
+    looked_up = []
+    monkeypatch.setattr(
+        "serpmaven.scraper._fill_links",
+        lambda resolver, record, html, *rest: looked_up.append(html),
+    )
+    monkeypatch.setattr(Scraper, "_links", lambda self: object())
+    _refill_run([THIN], ["pizza new york"])
+    assert looked_up == [RefillSession.web]

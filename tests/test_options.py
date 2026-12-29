@@ -68,6 +68,7 @@ SAMPLES = {
     "--gap": Sample("0,1", "gap_seconds"),
     "--no-hybrid": Sample(field="hybrid"),
     "--cut-http-pages": Sample(field="cut_http_pages"),
+    "--no-web-refill": Sample(field="web_refill"),
     "--hl": Sample("de", "hl"),
     "--gl": Sample("de", "gl"),
     "--location": Sample("Austin,Texas,United States", "location"),

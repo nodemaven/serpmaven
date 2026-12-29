@@ -298,6 +298,9 @@ switch with minimal mapping.
 - `local_results`: the places of the map pack on local queries (name, rating, reviews, type, address, phone, opening hours)
 - `exit`: which proxy IP (sticky session) answered and how many bytes the page cost
 - `search_metadata.fetched_with`: `http` or `browser`
+- `search_metadata.organic_from`: `web_results` when the page looked thin and its
+  organic results were taken from Google's Web results for the same query; the AI
+  Overview, "People also ask" and the other blocks are always the page's own
 - `search_metadata.timings`: seconds per step (`http` for a page fetched over HTTP; `load`, `ready` and `read` for one the browser rendered; `parse`; `links`, which overlaps the next query)
 - A query that failed is a record too, with an `error`
 - `search_metadata.cached`: `true` on a record answered from `--cache-ttl`
@@ -502,6 +505,7 @@ The defaults come from measurements in
 | `--restart-every N` | 50 | Results pages the browser rendered before it restarts on the same profile and proxy IP; `0` never |
 | `--no-hybrid` | | Fetch every results page in the browser instead of over HTTP between Google's checks |
 | `--cut-http-pages` | | Experimental: stop reading a results page that comes over HTTP at Google's footer, so the scripts after it are not downloaded |
+| `--no-web-refill` | | Keep a thin page's own organic results. By default, the query of such a page is asked once more, over HTTP, from Google's Web results, and the organic results come from there |
 | `--hl`, `--gl` | `en`, unset | Language and country of the results |
 | `--location PLACE` | unset | Search as from this place, by its canonical name: `"Austin,Texas,United States"` |
 | `--tbs FILTER` | unset | Google's `tbs` filter as it is, e.g. `qdr:w` for the past week |

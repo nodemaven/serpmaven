@@ -23,7 +23,10 @@ from lxml import html as lxml_html
 _FILLS = re.compile(
     r"\[\{id:'([\w-]+)'\},function\(\)\{jsl\.dh\(this\.id,\"((?:[^\"\\]|\\.)*)\"", re.DOTALL
 )
-_ESCAPE = re.compile(r"\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|(.))", re.DOTALL)
+_ESCAPE = re.compile(
+    r"\\(?:x([0-9a-fA-F]{2})|u([0-9a-fA-F]{4})|u\{(?:0*)(10[0-9a-fA-F]{4}|[0-9a-fA-F]{1,5})\}|(.))",
+    re.DOTALL,
+)
 _SITE = re.compile(r"(?:[\w-]+\.)+[\w-]{2,}")
 
 
@@ -155,7 +158,7 @@ def _unescape(text: str) -> str:
     """`text` with the escapes of a JavaScript string literal decoded."""
 
     def one(match: re.Match[str]) -> str:
-        code = match[1] or match[2]
-        return chr(int(code, 16)) if code else _CONTROLS.get(match[3], match[3])
+        code = match[1] or match[2] or match[3]
+        return chr(int(code, 16)) if code else _CONTROLS.get(match[4], match[4])
 
     return _ESCAPE.sub(one, text)
