@@ -1,6 +1,8 @@
 import pages
+import pytest
 
 from serpmaven.parse import parse_serp, resolve_goto
+from serpmaven.references import _list_items, _unescape
 
 
 def test_organic_results_in_page_order_without_people_also_ask():
@@ -369,3 +371,12 @@ def test_broken_source_data_does_not_break_the_overview():
     overview = parse_serp(pages.results_page(ai_overview=block))["ai_overview"]
     assert overview["text"] == pages.AI_ANSWER
     assert len(overview["references"]) == 5
+
+
+@pytest.mark.parametrize("markup", ['<html data-url="/goto?url=X"></html>', "<!DOCTYPE html>", ""])
+def test_a_source_list_that_is_not_a_fragment_has_no_items(markup):
+    assert _list_items(markup) == []
+
+
+def test_every_javascript_escape_is_decoded():
+    assert _unescape(r"\x3cli\u003e\r\n\t\b\f\v\0\"\/") == '<li>\r\n\t\b\f\v\0"/'

@@ -85,7 +85,11 @@ def _listed(root, region) -> list[dict[str, Any]]:
 
 def _list_items(markup: str) -> list[dict[str, Any]]:
     items = []
-    for li in lxml_html.fragment_fromstring(markup, create_parent="div").iter("li"):
+    try:
+        block = lxml_html.fragment_fromstring(markup, create_parent="div")
+    except (AssertionError, etree.ParserError):  # not a fragment, or an empty one
+        return []
+    for li in block.iter("li"):
         goto = li.xpath(".//a[starts-with(@href, '/goto?')]/@href")
         site = next((t for t in map(str.strip, li.itertext()) if _SITE.fullmatch(t)), None)
         if goto and site:
@@ -144,11 +148,14 @@ def _bare(host: str) -> str:
     return host.lower().removeprefix("www.")
 
 
+_CONTROLS = {"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f", "v": "\v", "0": "\0"}
+
+
 def _unescape(text: str) -> str:
     """`text` with the escapes of a JavaScript string literal decoded."""
 
     def one(match: re.Match[str]) -> str:
         code = match[1] or match[2]
-        return chr(int(code, 16)) if code else {"n": "\n", "t": "\t"}.get(match[3], match[3])
+        return chr(int(code, 16)) if code else _CONTROLS.get(match[3], match[3])
 
     return _ESCAPE.sub(one, text)
