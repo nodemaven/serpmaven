@@ -16,6 +16,7 @@ from serpmaven.scraper import (
     ProxyRefused,
     Scraper,
     Settings,
+    filter_params,
 )
 
 SEARCH = "https://www.google.com/search?q=x"
@@ -2038,3 +2039,26 @@ def test_links_are_looked_up_in_the_page_the_results_came_from(monkeypatch):
     monkeypatch.setattr(Scraper, "_links", lambda self: object())
     _refill_run([THIN], ["pizza new york"])
     assert looked_up == [RefillSession.web]
+
+
+@pytest.mark.parametrize("signed_out, asked_pages", [(True, [1, 2, 3]), (False, [1, 2, 3, 4])])
+def test_a_signed_in_profile_has_every_later_page_refilled(monkeypatch, signed_out, asked_pages):
+    monkeypatch.setattr(RefillSession, "signed_out", signed_out, raising=False)
+    _, _, asked = _refill_run([THIN] * 4, ["pizza new york"], pages=4)
+    assert [page for _, page in asked] == asked_pages
+
+
+def test_a_refilled_page_dropped_as_poisoned_is_not_counted(monkeypatch):
+    verdicts = iter([False, True])
+    monkeypatch.setattr(Scraper, "_poisoned", lambda *_: next(verdicts))
+    s, records, _ = _refill_run([THIN, THIN], ["pizza new york"], pages=2)
+    assert records[1]["search_metadata"]["status"] == "Error"
+    assert (s.stats.pages_served, s.stats.pages_refilled, s.stats.exits_poisoned) == (1, 1, 1)
+
+
+def test_a_run_without_the_refill_says_so_in_its_search_parameters():
+    _, on, _ = _refill_run([THIN], ["pizza new york"])
+    _, off, _ = _refill_run([THIN], ["pizza new york"], web_refill=False)
+    assert "web_refill" not in on[0]["search_parameters"]
+    assert off[0]["search_parameters"]["web_refill"] == "off"
+    assert "web_refill" not in filter_params(Settings(lean=True, web_refill=False))

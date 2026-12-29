@@ -297,7 +297,8 @@ def profile_session_id(profile: str) -> str:
 
 def filter_params(s: Settings) -> dict[str, str]:
     """What a record's `search_parameters` carry for these settings' location and
-    filters (`location`, `tbs`, `pws`, `nfpr`, `cr`, `lr`, `udm`), as written there."""
+    filters (`location`, `tbs`, `pws`, `nfpr`, `cr`, `lr`, `udm`), as written there,
+    and `web_refill` when it is off."""
     shown = {
         k: v
         for k, v in browser.url_params(
@@ -313,6 +314,8 @@ def filter_params(s: Settings) -> dict[str, str]:
     }
     if s.location:
         shown["location"] = s.location
+    if not s.web_refill and not s.lean:
+        shown["web_refill"] = "off"
     return shown
 
 
@@ -893,13 +896,18 @@ class Scraper:
     def _drop_poisoned(self, record: dict[str, Any]) -> None:
         """Results for other queries than the one asked: Google's answer to some
         automated traffic. The page is not returned and the exit is retired."""
-        self._finish(record)
-        self.stats.pages_served -= 1
-        if record["search_metadata"]["fetched_with"] == "http":
-            self.stats.pages_http -= 1
-        self.stats.exits_poisoned += 1
+        self._uncount(record)
         self._retire("poisoned")
         self._count_failure()
+
+    def _uncount(self, record: dict[str, Any]) -> None:
+        """Take a poisoned page back out of the run's counts."""
+        self._finish(record)
+        meta = record["search_metadata"]
+        self.stats.pages_served -= 1
+        self.stats.pages_http -= meta["fetched_with"] == "http"
+        self.stats.pages_refilled -= "organic_from" in meta
+        self.stats.exits_poisoned += 1
 
     def _count_served(self, identity: Identity, more: bool) -> None:
         """A query's first page was served on `identity`."""
@@ -1047,11 +1055,7 @@ class Scraper:
             if self._poisoned(identity, query, record):
                 # Later pages are judged like the first: a poisoned page 2
                 # ends the query's pages and the exit, and is not returned.
-                self._finish(record)
-                self.stats.pages_served -= 1
-                if record["search_metadata"]["fetched_with"] == "http":
-                    self.stats.pages_http -= 1
-                self.stats.exits_poisoned += 1
+                self._uncount(record)
                 self._retire("poisoned")
                 yield self._failed(query, page, None, "results unrelated to the query", identity)
                 return
@@ -1178,7 +1182,11 @@ class Scraper:
             identity.thin.append(thin)
             wanted = thin or sum(identity.thin) >= quality.THIN_HITS
         else:
-            wanted = identity.web_refilled and (page - 1) * 10 < browser.SIGN_IN_FROM
+            # Signed out, pages past the sign-in page come from the "More results" loader.
+            signed_out = getattr(identity.session, "signed_out", True)
+            wanted = identity.web_refilled and not (
+                signed_out and (page - 1) * 10 >= browser.SIGN_IN_FROM
+            )
         if not wanted or quality.unrelated(query, _titles(parsed)):
             return None  # a page for another query is the poison check's to judge
         try:

@@ -730,7 +730,8 @@ def test_without_cut_pages_the_response_is_read_as_before():
 
 
 def test_web_results_wait_for_a_page_served_over_http():
-    client = Client([Response(SERVED.html), Response(SERVED.html, set_cookie=["NID=2"])])
+    refill = SERVED.html + "<!-- web -->"
+    client = Client([Response(SERVED.html), Response(refill, set_cookie=["NID=2"])])
     s, _ = session(client, opened=False)
     s.search("a b", gl="us")
     assert s.web_results("a b") is None and client.sent == []
@@ -738,7 +739,7 @@ def test_web_results_wait_for_a_page_served_over_http():
     web = s.web_results("c d")
     query = parse_qs(urlsplit(client.sent[-1][0]).query)
     assert query["udm"] == ["14"] and query["q"] == ["c d"] and query["gl"] == ["us"]
-    assert web.html == SERVED.html and "NID=2" in s._cookie
+    assert web.html == refill and "NID=2" in s._cookie
     # The page itself is still what "next page" and the links go by.
     assert s._last == ("c d", 1, SERVED.html)
 

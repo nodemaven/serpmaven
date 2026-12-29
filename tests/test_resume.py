@@ -265,6 +265,7 @@ def test_resume_counts_only_answers_made_with_the_same_location_and_filters(tmp_
     lean["search_parameters"]["udm"] = "14"
     out.write_text(out.read_text(encoding="utf-8") + json.dumps(lean) + "\n", encoding="utf-8")
     assert answered(out, 1, {**plain, "udm": "14"}) == {"sushi"}
+    assert answered(out, 1, {**plain, "web_refill": "off"}) == set()
     assert answered(out, 1, plain) == {"ramen"}
 
 

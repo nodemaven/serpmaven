@@ -438,6 +438,10 @@ class HybridSession:
         return self.inner.profile_dir
 
     @property
+    def signed_out(self) -> bool:
+        return getattr(self.inner, "signed_out", True)
+
+    @property
     def http_off(self) -> bool:
         """The HTTP side gave up on this exit; every page now comes from the browser."""
         return self._off
@@ -559,7 +563,7 @@ class HybridSession:
             query, page, html = self._last
             if 'id="pnnext"' not in html:
                 return None  # Google has no further page
-            if page * 10 >= SIGN_IN_FROM and getattr(self.inner, "signed_out", True):
+            if page * 10 >= SIGN_IN_FROM and self.signed_out:
                 return self._more_results(query, page + 1, html)
             fetched = self._fetch(query, page + 1) if self._usable() else None
             if fetched is not None:
