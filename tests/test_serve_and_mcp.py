@@ -1078,3 +1078,17 @@ def test_a_timeout_error_of_the_search_itself_is_not_reported_as_no_answer(api, 
     worker.fake.search = times_out
     status, body = get(api() + "/search.json?q=x")
     assert status == 500 and body["error"] == "TimeoutError: page load took too long"
+
+
+def test_compact_lists_the_overview_sources_by_link_or_site():
+    from serpmaven.mcp import compact
+
+    references = [
+        {"position": 1, "title": "T", "source": "a.example", "link": "https://a.example/p"},
+        {"position": 2, "source": "b.example", "link": None, "redirect_link": "https://g/goto"},
+    ]
+    record = {"organic_results": [], "ai_overview": {"text": "Answer.", "references": references}}
+    assert compact([record])["ai_overview_sources"] == [
+        {"title": "T", "link": "https://a.example/p"},
+        {"site": "b.example"},
+    ]

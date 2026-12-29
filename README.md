@@ -268,7 +268,19 @@ SERP Maven <picture><source media="(prefers-color-scheme: dark)" srcset="https:/
     {"position": 1, "title": "...", "link": "https://...", "snippet": "..."}
   ],
   "related_questions": [{"question": "..."}],
-  "ai_overview": {"text": "..."},
+  "ai_overview": {
+    "text": "...",
+    "references": [
+      {
+        "position": 1,
+        "title": "...",
+        "snippet": "...",
+        "source": "example.com",
+        "link": null,
+        "redirect_link": "https://www.google.com/goto?url=..."
+      }
+    ]
+  },
   "exit": {"session": "...", "queries_on_exit": 1, "bytes": "..."}
 }
 ```
@@ -282,7 +294,7 @@ switch with minimal mapping.
 <br>
 
 - `organic_results`, `ads`, `related_questions`, `related_searches`, `pagination`, `search_metadata`
-- `ai_overview`: the text of Google's AI Overview when the page shows one (pages in English, `--hl en`, the default)
+- `ai_overview`: the text of Google's AI Overview and its sources (`references`) when the page shows one (pages in English, `--hl en`, the default). Every source has its site and a `redirect_link`; `title` and `snippet` are there for the sources Google draws as cards. `link` is not resolved for these
 - `local_results`: the places of the map pack on local queries (name, rating, reviews, type, address, phone, opening hours)
 - `exit`: which proxy IP (sticky session) answered and how many bytes the page cost
 - `search_metadata.fetched_with`: `http` or `browser`
