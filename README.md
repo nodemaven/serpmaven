@@ -505,7 +505,7 @@ The defaults come from measurements in
 | `--restart-every N` | 50 | Results pages the browser rendered before it restarts on the same profile and proxy IP; `0` never |
 | `--no-hybrid` | | Fetch every results page in the browser instead of over HTTP between Google's checks |
 | `--cut-http-pages` | | Experimental: stop reading a results page that comes over HTTP at Google's footer, so the scripts after it are not downloaded |
-| `--no-web-refill` | | Keep a thin page's own organic results. By default, when a page or the latest pages on its proxy IP look thin, the query is asked once more from Google's Web results, and the organic results come from there. The extra request goes over HTTP once the proxy IP has served a page that way, so `--no-hybrid` never sends it, nor does `--lean` |
+| `--no-web-refill` | | Keep a thin page's own organic results. By default, when a query's first page or the latest first pages on its proxy IP look thin, the query is asked once more from Google's Web results, and the organic results come from there; its later pages follow. The extra request goes over HTTP once the proxy IP has served a page that way, so `--no-hybrid` never sends it, nor does `--lean` |
 | `--hl`, `--gl` | `en`, unset | Language and country of the results |
 | `--location PLACE` | unset | Search as from this place, by its canonical name: `"Austin,Texas,United States"` |
 | `--tbs FILTER` | unset | Google's `tbs` filter as it is, e.g. `qdr:w` for the past week |
