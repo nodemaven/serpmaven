@@ -47,6 +47,13 @@ UA = (
 TIMEOUT_S = 30
 #: /goto links resolved at once for one page.
 PARALLEL = 4
+#: Seconds one request for a link may take, and how many times it is sent when it
+#: fails: an answer takes well under a second, and one failed connection says
+#: little about the exit.
+ASK_TIMEOUT_S = 10.0
+ASK_TRIES = 2
+# An ask the time ran out on: it names no destination, and the exit did not fail.
+NO_ANSWER = (0, "", "")
 #: Seconds one page's ping lookups may take; the rest go to the /goto resolver.
 PING_BUDGET_S = 30.0
 #: Google answers some result links with a "Verifying your request" page that
@@ -340,8 +347,8 @@ class LinkResolver:
         None on an error. Each result is asked through its anchor's ping URL,
         and through its /goto when the ping names no destination; once a ping
         has answered with nothing, the page's other results go straight to
-        /goto. A refusal or an error ends asking for this page, as does
-        `PING_BUDGET_S`; the resolver itself stays on, since another exit is
+        /goto. A refusal, or an error twice in a row, ends asking for this page,
+        as does `PING_BUDGET_S`; the resolver itself stays on, since another exit is
         another answer. A result Google holds on its "Verifying your request"
         page is asked again once that page's own delay has passed
         (`_follow_held`). A result left without a link is counted by `fill`,
@@ -399,14 +406,10 @@ class LinkResolver:
         once the budget is spent."""
         link, hold, empty, challenged = None, None, False, False
         for i, path in enumerate(paths):
-            # Capped: on some clock readings (t + budget) - t comes out a hair
-            # above the budget in floating point.
-            left = min(PING_BUDGET_S, deadline - time.monotonic())
-            if left <= 0:
+            if deadline <= time.monotonic():
                 break
-            answer = get(path, left)
-            if answer is None or _refused(answer[1]):
-                self._note("error" if answer is None else "refused")
+            answer = self._get(get, path, deadline)
+            if answer is None:
                 return None
             link, hold = _read(answer)
             if hold:
@@ -419,6 +422,28 @@ class LinkResolver:
                 empty = True
         return link, hold, empty, challenged
 
+    def _get(
+        self,
+        get: Callable[[str, float], tuple[int, str, str] | None],
+        path: str,
+        deadline: float,
+    ) -> tuple[int, str, str] | None:
+        """The answer for `path`, asked again after an error; None once Google
+        refused it or the tries ran out, `NO_ANSWER` once the time did."""
+        for _ in range(ASK_TRIES):
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return NO_ANSWER
+            answer = get(path, min(ASK_TIMEOUT_S, left))
+            if answer is None:
+                self._note("error")
+            elif _refused(answer[1]):
+                self._note("refused")
+                return None
+            else:
+                return answer
+        return None if time.monotonic() < deadline else NO_ANSWER
+
     def _follow_held(
         self,
         held: list[tuple[float, dict[str, Any], str, int, bool]],
@@ -426,8 +451,8 @@ class LinkResolver:
     ) -> bool:
         """Ask each held link's /goto again once its refresh delay has passed,
         as a browser left on the page would; a link held again gets up to
-        `HELD_ROUNDS` in all. A refusal or an error ends it for this page, and
-        returns False; so does `HELD_BUDGET_S`, which returns True."""
+        `HELD_ROUNDS` in all. A refusal, or an error twice in a row, ends it for
+        this page and returns False; so does `HELD_BUDGET_S`, which returns True."""
         deadline = time.monotonic() + HELD_BUDGET_S
         while held:
             held.sort(key=lambda item: item[0])
@@ -439,9 +464,8 @@ class LinkResolver:
                     self._count(rest, None)
                 return True
             _sleep(max(0.0, ask_at - time.monotonic()))
-            answer = get(path, min(HELD_BUDGET_S, deadline - time.monotonic()))
-            if answer is None or _refused(answer[1]):
-                self._note("error" if answer is None else "refused")
+            answer = self._get(get, path, deadline)
+            if answer is None:
                 self._note("held_unresolved", 1 + len(held))
                 return False
             status, location, body = answer

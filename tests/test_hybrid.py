@@ -2,6 +2,7 @@
 browser and a fake HTTP client."""
 
 import json
+import os
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
@@ -189,11 +190,13 @@ def test_read_netlog_finds_the_search_request_and_its_response(tmp_path):
     }
     path = tmp_path / "netlog.json"
     # Chromium leaves the file open-ended when it is cut short.
-    path.write_text(json.dumps(log)[:-2] + ",")
-    found = hybrid.read_netlog(str(path))
-    assert len(found) == 1
-    assert ("user-agent", "UA") in found[0]["headers"]
-    assert ("set-cookie", "N=2") in found[0]["response"]
+    cut = json.dumps(log)[:-2] + ",\n"
+    for text in (cut, cut + '{"type": 1, "sour'):  # or in the middle of an event
+        path.write_text(text)
+        found = hybrid.read_netlog(str(path))
+        assert len(found) == 1
+        assert ("user-agent", "UA") in found[0]["headers"]
+        assert ("set-cookie", "N=2") in found[0]["response"]
 
 
 def test_an_exits_first_query_goes_through_the_browser():
@@ -557,6 +560,43 @@ def test_only_one_worker_reports_the_http_header_names():
     assert headers.claim_http_names() and not headers.claim_http_names()
 
 
+def test_the_first_pages_links_are_asked_before_the_browser_closes(monkeypatch):
+    reads = []
+    monkeypatch.setattr(hybrid, "read_netlog", lambda path, **kw: reads.append(path) or [REQUEST])
+    s, headers = session(Client([]), headers=Headers(), opened=False)
+    events = []
+    s._emit = events.append
+    s.search("q")
+    assert s.link_client()._cookie == "SID=browser" and headers.request is REQUEST
+    # The browser still restarts to stop recording; the log is not read or reported again.
+    assert s.needs_restart()
+    s.suspend()
+    assert len(reads) == 1 and not os.path.exists(reads[0])
+    assert [e["event"] for e in events].count("hybrid_headers") == 1
+    s.resume()
+    assert s.inner.netlogs[-1] is None and not s.needs_restart()
+
+
+def test_a_netlog_not_readable_yet_is_read_at_the_next_page_or_on_close(monkeypatch):
+    answers = [ValueError("cut"), [], [REQUEST]]
+
+    def read(path, **kw):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(hybrid, "read_netlog", read)
+    s, headers = session(Client([]), headers=Headers(), opened=False)
+    events = []
+    s._emit = events.append
+    s.search("q")
+    s.next_page()
+    assert s.link_client() is None and events == []
+    s.suspend()
+    assert headers.request is REQUEST and answers == []
+
+
 def test_a_netlog_without_a_request_is_not_recorded_again(monkeypatch):
     headers = Headers()
     monkeypatch.setattr(hybrid, "read_netlog", lambda path, **kw: [])
@@ -631,7 +671,7 @@ def test_cookie_records_fold_in_deletions_that_emptied_the_header():
 
 def test_no_link_client_before_chromiums_headers_are_read():
     s, _ = session(Client([]), headers=Headers())
-    s.search("q")
+    s.search("q")  # the fake browser writes no NetLog
     assert s.link_client() is None
 
 
