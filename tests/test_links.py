@@ -278,7 +278,7 @@ def test_a_refused_ping_ends_asking_for_that_page_only():
     assert [r["link"] for r in results] == [None, None]
 
 
-def test_an_error_on_a_ping_stops_asking_for_that_page():
+def test_a_second_error_on_a_ping_stops_asking_for_that_page():
     asked = []
 
     def get(path, timeout):
@@ -290,8 +290,22 @@ def test_an_error_on_a_ping_stops_asking_for_that_page():
         {"link": None, "redirect_link": f"https://www.google.com/goto?url={t}"}
         for t in ("AAA", "BBB")
     ]
-    resolver.fill_from_pings(results, PAGE, get)
-    assert len(asked) == 1
+    assert resolver.fill_from_pings(results, PAGE, get) is False
+    assert asked == [PING_A, PING_A]
+
+
+@pytest.mark.parametrize("failing", ["PING_A", "PING_B", "/goto?url=BBB"])
+def test_one_failed_request_does_not_cost_the_page_its_links(monkeypatch, failing):
+    failing = globals().get(failing, failing)
+    answers = {
+        PING_A: [(200, "", ping_answer("https://aaa.example/"))],
+        PING_B: [(200, "", interstitial("BBB", 3))],
+        "/goto?url=BBB": [(302, "https://bbb.example/", "")],
+    }
+    answers[failing].insert(0, None)
+    results, asked, _, resolver = held_page_resolver(monkeypatch, answers)
+    assert [r["link"] for r in results] == ["https://aaa.example/", "https://bbb.example/"]
+    assert asked.count(failing) == 2 and resolver.outcomes["error"] == 1
 
 
 def test_a_miss_is_counted_once_when_no_goto_resolver_follows():
@@ -407,9 +421,7 @@ def test_each_ping_gets_what_is_left_of_the_page_budget():
     assert len(timeouts) == 2 and 0 < timeouts[1] <= timeouts[0] <= PING_BUDGET_S
 
 
-def test_the_first_ping_never_gets_more_than_the_budget(monkeypatch):
-    # (t + 30) - t is 30.000000000000057 at this clock reading.
-    monkeypatch.setattr(time, "monotonic", lambda: 500.8484746493213)
+def test_a_request_for_a_link_waits_no_longer_than_its_own_limit(monkeypatch):
     timeouts = []
 
     def get(path, timeout):
@@ -418,7 +430,10 @@ def test_the_first_ping_never_gets_more_than_the_budget(monkeypatch):
 
     results = [{"link": None, "redirect_link": "https://www.google.com/goto?url=AAA"}]
     LinkResolver(None, relay_factory=None).fill_from_pings(results, PAGE, get)
-    assert timeouts == [PING_BUDGET_S]
+    monkeypatch.setattr(links, "PING_BUDGET_S", 4.0)
+    results[0]["link"] = None
+    LinkResolver(None, relay_factory=None).fill_from_pings(results, PAGE, get)
+    assert timeouts[0] == links.ASK_TIMEOUT_S and 0 < timeouts[1] <= 4.0
 
 
 PING_A, PING_B = "/url?sa=t&source=web&url=AAA&ved=1", "/url?sa=t&source=web&url=BBB&ved=2"
@@ -844,7 +859,7 @@ def test_outcomes_count_an_empty_ping_a_refusal_and_an_error():
     assert empty["ping_empty"] == 1
     refused = page(two(), {PING_A: (302, "https://www.google.com/sorry/index?continue=x", "")})
     assert refused == {"refused": 1}
-    assert page(two(), {}) == {"error": 1}
+    assert page(two(), {}) == {"error": 2}
 
 
 def test_a_held_page_with_a_challenge_is_counted_and_reported_by_length_only(monkeypatch):

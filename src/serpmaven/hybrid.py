@@ -111,8 +111,11 @@ def read_netlog(path: str, host: str = "www.google.com", prefix: str = "/search"
         raw = fh.read()
     try:
         log = json.loads(raw)
-    except json.JSONDecodeError:  # cut short: close the events array
-        log = json.loads(raw.rstrip().rstrip(",") + "]}")
+    except json.JSONDecodeError:  # cut short, or the browser is still writing it
+        try:
+            log = json.loads(raw.rstrip().rstrip(",") + "]}")
+        except json.JSONDecodeError:  # in the middle of an event, one a line
+            log = json.loads(raw[: raw.rfind(",\n")] + "]}")
     names = {v: k for k, v in log["constants"]["logEventTypes"].items()}
     sent, received = [], {}
     for event in log.get("events", []):
@@ -426,6 +429,8 @@ class HybridSession:
         self._web: tuple[str, int, str] | None = None
         #: A served browser search happened while a NetLog was being recorded.
         self._recorded = False
+        #: The NetLog being recorded has been read; closing the browser only removes it.
+        self._netlog_read = False
         #: A recorded NetLog held no request; this session does not try again.
         self._capture_failed = False
         #: Whether the browser has been served on this exit since it opened.
@@ -501,6 +506,7 @@ class HybridSession:
             return
         fd, self._netlog = tempfile.mkstemp(prefix="serpmaven-netlog-", suffix=".json")
         os.close(fd)
+        self._netlog_read = False
         self.inner.netlog = self._netlog
 
     def _read_netlog(self) -> None:
@@ -510,7 +516,8 @@ class HybridSession:
             return
         requests: list[dict] = []
         try:
-            requests = read_netlog(path, host=urlsplit(search_page()).netloc)
+            if not self._netlog_read:
+                requests = read_netlog(path, host=urlsplit(search_page()).netloc)
         except Exception as exc:
             self._emit({"event": "hybrid_headers_failed", "error": type(exc).__name__})
         finally:
@@ -519,7 +526,26 @@ class HybridSession:
                 os.remove(path)
             except OSError:
                 pass
-            self._headers.offer(requests)
+        if not self._netlog_read:
+            self._learn(requests)
+
+    def _read_open_netlog(self) -> None:
+        """Read Chromium's headers off the NetLog while the browser is still open, so
+        the links of an exit's first pages are asked on that exit too. A log that
+        cannot be read yet is read at the next page, or once the browser closes."""
+        if self._netlog is None or self._netlog_read or self._headers.request is not None:
+            return
+        try:
+            requests = read_netlog(self._netlog, host=urlsplit(search_page()).netloc)
+        except Exception:
+            return
+        if requests:
+            self._netlog_read = True
+            self._learn(requests)
+
+    def _learn(self, requests: list[dict]) -> None:
+        """Offer a NetLog's requests as the run's template, and report them."""
+        self._headers.offer(requests)
         # The last answered request: a redirect or retry before it is not the page shown.
         answered = next((r["response"] for r in reversed(requests) if r.get("response")), None)
         if answered:
@@ -648,6 +674,7 @@ class HybridSession:
             self._cookie = self.inner.google_cookies()
             self._recorded = self._netlog is not None
             self._opened_served = True
+            self._read_open_netlog()
         return fetched
 
     def _fetch(self, query: str, page: int, next_link: str | None = None) -> Fetched | None:
