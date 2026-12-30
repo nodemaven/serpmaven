@@ -777,7 +777,7 @@ def test_a_page_without_a_next_link_is_followed_from_its_web_results():
     client = Client(list(map(Response, answers)))
     s, _ = session(client)
     s.search("a b")
-    s.web_results("a b")
+    s.follow_web_results("a b", 1, s.web_results("a b"))
     second, third, fourth = s.next_page(), s.next_page(), s.next_page()
     assert (second.web, third.web, fourth.web) == (True, True, False)
     asked = [parse_qs(urlsplit(url).query) for url, *_ in client.sent[2:]]
@@ -791,7 +791,7 @@ def test_a_browser_page_without_a_next_link_is_followed_from_its_web_results():
     s, _ = session(client)
     s.search("a b")
     s._browser(lambda: SERVED, "c d")
-    s.web_results("c d")
+    s.follow_web_results("c d", 1, s.web_results("c d"))
     s.inner.next_page = lambda: None
     assert s.next_page().web and "q=c+d" in client.sent[-1][0]
 
@@ -800,9 +800,17 @@ def test_the_web_results_of_one_query_do_not_continue_another():
     client = Client(list(map(Response, [NO_NEXT, SERVED.html, NO_NEXT])))
     s, _ = session(client)
     s.search("a b")
-    s.web_results("a b")
+    s.follow_web_results("a b", 1, s.web_results("a b"))
     s.search("c d")
     assert s.next_page() is None and len(client.sent) == 3
+
+
+def test_web_results_turned_down_are_not_followed():
+    client = Client(list(map(Response, [NO_NEXT, SERVED.html])))
+    s, _ = session(client)
+    s.search("a b")
+    s.web_results("a b")
+    assert s.next_page() is None and len(client.sent) == 2
 
 
 def test_the_query_ends_where_its_web_results_do():
@@ -810,6 +818,6 @@ def test_the_query_ends_where_its_web_results_do():
         client = Client(list(map(Response, [NO_NEXT, SERVED.html, last])))
         s, _ = session(client)
         s.search("a b")
-        s.web_results("a b")
+        s.follow_web_results("a b", 1, s.web_results("a b"))
         s.next_page()
         assert s.next_page() is None and len(client.sent) == 3

@@ -1950,6 +1950,9 @@ class RefillSession(FakeSession):
             raise self.web
         return self.web and Fetched(SEARCH, 200, self.web, timings={"http": 0.5})
 
+    def follow_web_results(self, query, page, web):
+        self.__dict__.setdefault("followed", []).append((query, page, web.html))
+
 
 def _refill_run(script, queries, web=RefillSession.web, events=None, **settings):
     cls = type("Session", (RefillSession,), {"web": web})
@@ -2004,6 +2007,7 @@ def test_a_page_keeps_its_results_when_the_web_results_do_not_help(web):
     s, records, _ = _refill_run([THIN], ["pizza new york"], web=web, events=events)
     assert _first(records[0]) == "Pizza in New York" and s.stats.pages_refilled == 0
     assert "organic_from" not in records[0]["search_metadata"]
+    assert not hasattr(FakeSession.opened[0], "followed")
     failed = [e for e in events if e["event"] == "web_results_failed"]
     assert len(failed) == isinstance(web, Exception)
 
@@ -2082,6 +2086,7 @@ def test_a_query_whose_page_has_no_next_link_goes_on_from_its_web_results():
     assert "web_results" not in second["search_metadata"]["timings"]
     # Page 2 is the Web results already: they are not asked for again.
     assert FakeSession.opened[0].asked == [("pizza new york", 1)]
+    assert FakeSession.opened[0].followed == [("pizza new york", 1, Session.web)]
     assert s.stats.pages_refilled == 2
 
 

@@ -421,8 +421,8 @@ class HybridSession:
         self._last: tuple[str, int, str] | None = None
         self._locale: dict[str, str | None] = {}
         self._last_source: str | None = None
-        #: (query, page number, html) of the Web results asked for the last page:
-        #: a page without a "Next" link is followed from theirs.
+        #: (query, page number, html) of the Web results the last page took its
+        #: organic results from: without a "Next" link it is followed from theirs.
         self._web: tuple[str, int, str] | None = None
         #: A served browser search happened while a NetLog was being recorded.
         self._recorded = False
@@ -578,7 +578,8 @@ class HybridSession:
         if fetched is None:
             return None
         self._last_source = "http"
-        self._last = (query, page + 1, "")  # followed from the Web results again
+        self._last = (query, page + 1, "")
+        self.follow_web_results(query, page + 1, fetched)
         return replace(fetched, web=True)
 
     def _follow(self) -> Fetched | None:
@@ -741,9 +742,13 @@ class HybridSession:
             self._emit({"event": "web_results_failed", "reason": verdict.kind})
             return None
         self._http_served = True
-        self._web = (query, page, html)
         load = round(time.monotonic() - mark, 2)
         return Fetched(str(response.url), response.status_code, html, timings={"http": load})
+
+    def follow_web_results(self, query: str, page: int, web: Fetched) -> None:
+        """Page `page` of `query` shows the results of `web`, so the query may go
+        on from there. Web results the caller turned down are not followed."""
+        self._web = (query, page, web.html)
 
     def _unserved(self, kind: str, response: Any, html: str, load: float) -> Fetched | None:
         """A page over HTTP that is not results. The sign-in page is Google's

@@ -1210,6 +1210,7 @@ class Scraper:
         if not parsed["pagination"].get("next") and found["pagination"].get("next"):
             parsed["pagination"] = found["pagination"]  # the query goes on from these
         identity.web_refilled = True
+        identity.session.follow_web_results(query, page, web)
         return web
 
     def _links_ready(self, record: dict[str, Any]) -> bool:
