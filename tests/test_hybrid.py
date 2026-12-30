@@ -2,6 +2,7 @@
 browser and a fake HTTP client."""
 
 import json
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import pages
@@ -11,6 +12,7 @@ from serpmaven.browser import Fetched, more_results_page, more_results_url, resu
 from serpmaven.classify import classify
 from serpmaven.hybrid import Headers, HybridSession, LinkClient
 from serpmaven.parse import parse_serp
+from serpmaven.scraper import Scraper, Settings
 
 SEARCH = "https://www.google.com/search?q=x"
 SERVED = Fetched(SEARCH, 200, pages.results_page())
@@ -811,6 +813,27 @@ def test_web_results_turned_down_are_not_followed():
     s.search("a b")
     s.web_results("a b")
     assert s.next_page() is None and len(client.sent) == 2
+
+
+def test_a_query_goes_on_from_its_web_results_only_when_the_scraper_took_them():
+    thin = pages.results_page(ai_overview=pages.ai_overview_block())
+    thin = thin.replace('id="pnnext"', 'id="other"')
+    results = "".join(
+        f'<div class="MjjYud"><div class="tF2Cxc"><a href="https://site{n}.example/">'
+        f"<h3>{title}</h3></a></div></div>"
+        for n, title in enumerate(["Knitting", "Chess", "Tax law"] * 6)
+    )
+    rso = SERVED.html.index(">", SERVED.html.index('id="rso"')) + 1
+    web_page = SERVED.html[:rso] + results + SERVED.html[rso:]
+    for query, taken in (("knitting chess tax law", True), ("pizza new york", False)):
+        s, _ = session(Client(list(map(Response, [thin, web_page, SERVED.html]))))
+        page = s.search(query)
+        parsed = {"organic_results": [], "related_searches": [], "pagination": {}}
+        identity = SimpleNamespace(session=s, thin=[], web_refilled=False)
+        verdict = classify(page.url, page.html, page.status)
+        web = Scraper(None, Settings())._refill(identity, query, 1, verdict, parsed)
+        assert (web is not None) is taken
+        assert 'id="pnnext"' in web_page and (s.next_page() is not None) is taken
 
 
 def test_the_query_ends_where_its_web_results_do():
