@@ -606,6 +606,39 @@ def test_links_held_before_the_ping_budget_ran_out_are_still_followed(monkeypatc
     assert asked == [PING_A, "/goto?url=AAA"]
 
 
+@pytest.mark.parametrize("cut", ["before the ask", "during the ask"])
+def test_time_running_out_on_an_ask_leaves_the_held_links_their_turn(monkeypatch, cut):
+    clock = SimpleNamespace(now=0.0)
+    monkeypatch.setattr(links.time, "monotonic", lambda: clock.now)
+    monkeypatch.setattr(links, "_sleep", lambda s: setattr(clock, "now", clock.now + s))
+    results = [
+        {"link": None, "redirect_link": f"https://www.google.com/goto?url={t}"}
+        for t in ("AAA", "BBB")
+    ]
+
+    def get(path, timeout):
+        if path == PING_A:
+            return 200, "", interstitial("AAA")
+        if path == "/goto?url=AAA":
+            return 302, "https://aaa.example/", ""
+        clock.now = links.PING_BUDGET_S + 0.1  # cut off by the page's budget
+        return None
+
+    resolver = LinkResolver(None, relay_factory=None)
+    if cut == "before the ask":
+        real = resolver._get
+
+        def late(get, path, deadline):
+            if path == PING_B:
+                clock.now = deadline + 0.1
+            return real(get, path, deadline)
+
+        monkeypatch.setattr(resolver, "_get", late)
+    assert resolver.fill_from_pings(results, PAGE, get) is True
+    assert [r["link"] for r in results] == ["https://aaa.example/", None]
+    assert resolver.outcomes["held_resolved"] == 1
+
+
 def test_the_resolvers_own_requests_stay_within_parallel_across_pages(monkeypatch):
     import threading as _threading
 

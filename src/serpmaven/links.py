@@ -52,6 +52,8 @@ PARALLEL = 4
 #: little about the exit.
 ASK_TIMEOUT_S = 10.0
 ASK_TRIES = 2
+# An ask the time ran out on: it names no destination, and the exit did not fail.
+NO_ANSWER = (0, "", "")
 #: Seconds one page's ping lookups may take; the rest go to the /goto resolver.
 PING_BUDGET_S = 30.0
 #: Google answers some result links with a "Verifying your request" page that
@@ -427,11 +429,11 @@ class LinkResolver:
         deadline: float,
     ) -> tuple[int, str, str] | None:
         """The answer for `path`, asked again after an error; None once Google
-        refused it or the tries or the time ran out."""
+        refused it or the tries ran out, `NO_ANSWER` once the time did."""
         for _ in range(ASK_TRIES):
             left = deadline - time.monotonic()
             if left <= 0:
-                break
+                return NO_ANSWER
             answer = get(path, min(ASK_TIMEOUT_S, left))
             if answer is None:
                 self._note("error")
@@ -440,7 +442,7 @@ class LinkResolver:
                 return None
             else:
                 return answer
-        return None
+        return None if time.monotonic() < deadline else NO_ANSWER
 
     def _follow_held(
         self,
