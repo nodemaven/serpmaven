@@ -767,3 +767,49 @@ def test_refused_web_results_are_not_asked_again_until_a_page_is_served_over_htt
         assert s.web_results("a b") is None and len(client.sent) == 2
         assert s.search("c d").timings["http"] >= 0 and s.inner.searched == []
         assert s.web_results("c d") is not None
+
+
+NO_NEXT = SERVED.html.replace('id="pnnext"', 'id="other"')
+
+
+def test_a_page_without_a_next_link_is_followed_from_its_web_results():
+    answers = [NO_NEXT, *[SERVED.html] * 3, pages.MORE_RESULTS]
+    client = Client(list(map(Response, answers)))
+    s, _ = session(client)
+    s.search("a b")
+    s.web_results("a b")
+    second, third, fourth = s.next_page(), s.next_page(), s.next_page()
+    assert (second.web, third.web, fourth.web) == (True, True, False)
+    asked = [parse_qs(urlsplit(url).query) for url, *_ in client.sent[2:]]
+    assert [a["start"] for a in asked] == [["10"], ["20"], ["30"]]
+    assert [a.get("udm") for a in asked] == [["14"], ["14"], None] and "asearch" in asked[2]
+    assert s.inner.opened == []
+
+
+def test_a_browser_page_without_a_next_link_is_followed_from_its_web_results():
+    client = Client(list(map(Response, [SERVED.html, SERVED.html, SERVED.html])))
+    s, _ = session(client)
+    s.search("a b")
+    s._browser(lambda: SERVED, "c d")
+    s.web_results("c d")
+    s.inner.next_page = lambda: None
+    assert s.next_page().web and "q=c+d" in client.sent[-1][0]
+
+
+def test_the_web_results_of_one_query_do_not_continue_another():
+    client = Client(list(map(Response, [NO_NEXT, SERVED.html, NO_NEXT])))
+    s, _ = session(client)
+    s.search("a b")
+    s.web_results("a b")
+    s.search("c d")
+    assert s.next_page() is None and len(client.sent) == 3
+
+
+def test_the_query_ends_where_its_web_results_do():
+    for last in (NO_NEXT, pages.NO_JS_PAGE):
+        client = Client(list(map(Response, [NO_NEXT, SERVED.html, last])))
+        s, _ = session(client)
+        s.search("a b")
+        s.web_results("a b")
+        s.next_page()
+        assert s.next_page() is None and len(client.sent) == 3

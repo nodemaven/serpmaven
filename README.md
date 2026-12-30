@@ -474,8 +474,8 @@ Each one is resolved with a small request on the proxy IP the page came from,
 with that page's cookies, in the background while the next query runs; a link
 left over is tried through a separate short-lived proxy session. Google answers
 only a few links of a page at once and holds the rest on a "Verifying your
-request" page; a link held for up to 60 seconds is asked again when the wait is
-over, twice at most and within 75 seconds after the page's first lookups (up to
+request" page; a link held for up to 90 seconds is asked again when the wait is
+over, twice at most and within 105 seconds after the page's first lookups (up to
 30 seconds), so a page's links can take a minute or two while the queries carry on.
 Records still come out in the order each browser searched them.
 

@@ -512,7 +512,7 @@ def test_a_link_held_again_gets_one_more_round_and_then_is_left(monkeypatch):
 
 
 def test_a_hold_longer_than_worth_waiting_is_not_waited(monkeypatch):
-    results, asked, slept, _ = held_page_resolver(
+    results, asked, slept, resolver = held_page_resolver(
         monkeypatch,
         {
             PING_A: [(200, "", interstitial("AAA", links.HELD_WAIT_MAX_S + 1))],
@@ -521,6 +521,21 @@ def test_a_hold_longer_than_worth_waiting_is_not_waited(monkeypatch):
     )
     assert [r["link"] for r in results] == [None, "https://bbb.example/"]
     assert asked == [PING_A, PING_B] and slept == []
+    assert resolver.outcomes == {"held": 1, "held_unresolved": 1}
+
+
+def test_the_delays_of_a_page_with_ten_links_are_waited_out(monkeypatch):
+    results, _, slept, _ = held_page_resolver(
+        monkeypatch,
+        {
+            PING_A: [(200, "", interstitial("AAA", 62))],
+            PING_B: [(200, "", interstitial("BBB", 72))],
+            "/goto?url=AAA": [(302, "https://aaa.example/", "")],
+            "/goto?url=BBB": [(302, "https://bbb.example/", "")],
+        },
+    )
+    assert [r["link"] for r in results] == ["https://aaa.example/", "https://bbb.example/"]
+    assert max(slept) > 60
 
 
 def test_a_refusal_while_following_held_links_ends_it_for_the_page(monkeypatch):

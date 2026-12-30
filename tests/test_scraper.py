@@ -2062,3 +2062,30 @@ def test_a_run_without_the_refill_says_so_in_its_search_parameters():
     assert "web_refill" not in on[0]["search_parameters"]
     assert off[0]["search_parameters"]["web_refill"] == "off"
     assert "web_refill" not in filter_params(Settings(lean=True, web_refill=False))
+
+
+def test_a_query_whose_page_has_no_next_link_goes_on_from_its_web_results():
+    class Session(RefillSession):
+        def next_page(self):
+            return Fetched(
+                SEARCH, 200, _page(["Pizza in New York, page 2"]), timings={"http": 0.5}, web=True
+            )
+
+    thin = THIN.replace('id="pnnext"', 'id="other"')
+    settings = Settings(gap_seconds=(0, 0), dwell_seconds=(0, 0), pages=2)
+    s = scraper([[Fetched(SEARCH, 200, thin)]], settings, cls=Session)
+    first, second = s.run(["pizza new york"])
+    # The record says there is more, so --resume and the cache do not take page 1 for the last.
+    assert "start=10" in first["pagination"]["next"]
+    assert _first(second) == "Pizza in New York, page 2"
+    assert second["search_metadata"]["organic_from"] == "web_results"
+    assert "web_results" not in second["search_metadata"]["timings"]
+    # Page 2 is the Web results already: they are not asked for again.
+    assert FakeSession.opened[0].asked == [("pizza new york", 1)]
+    assert s.stats.pages_refilled == 2
+
+
+def test_a_page_keeps_its_own_next_link():
+    web = RefillSession.web.replace("start=10", "start=10&amp;udm=14")
+    _, records, _ = _refill_run([THIN], ["pizza new york"], web=web)
+    assert "udm" not in records[0]["pagination"]["next"]
