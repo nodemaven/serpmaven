@@ -576,7 +576,7 @@ class HybridSession:
             return self._more_results(query, page + 1, html)
         fetched = self.web_results(query, page + 1)
         if fetched is None:
-            return None
+            return Fetched("", 0, "", web=True, error="the next page of Web results did not load")
         self._last_source = "http"
         self._last = (query, page + 1, "")
         self.follow_web_results(query, page + 1, fetched)

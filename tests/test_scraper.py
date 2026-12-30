@@ -2090,6 +2090,20 @@ def test_a_query_whose_page_has_no_next_link_goes_on_from_its_web_results():
     assert s.stats.pages_refilled == 2
 
 
+def test_a_next_page_that_did_not_load_is_a_failed_record_and_keeps_the_exit():
+    class Session(RefillSession):
+        def next_page(self):
+            return Fetched("", 0, "", web=True, error="did not load")
+
+    settings = Settings(gap_seconds=(0, 0), dwell_seconds=(0, 0), pages=3)
+    s = scraper([[Fetched(SEARCH, 200, THIN)] * 2], settings, cls=Session)
+    records = list(s.run(["pizza new york", "pizza new york 2"]))
+    status = [r["search_metadata"]["status"] for r in records]
+    assert status == ["Success", "Error"] * 2
+    assert "did not load" in str(records[1])
+    assert len(FakeSession.opened) == 1 and s.stats.pages_served == 2
+
+
 def test_a_spare_exit_refills_its_pages_too():
     cls = type("Session", (RefillSession,), {})
     script = [[Fetched(SEARCH, 200, THIN)] for _ in range(2)]

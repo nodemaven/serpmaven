@@ -1027,6 +1027,10 @@ class Scraper:
                 return
             if fetched is None:
                 return  # Google has no further page for this query.
+            if fetched.error:
+                # Google has the page, but it did not come; the exit is kept.
+                yield self._failed(query, page, None, fetched.error, identity)
+                return
             identity.queries += 1
             verdict = classify(fetched.url, fetched.html, fetched.status)
             self._event("query", identity, q=query, page=page, verdict=verdict.kind)

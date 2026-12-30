@@ -252,6 +252,8 @@ class Fetched:
     timings: dict[str, float] = field(default_factory=dict)
     #: The page is Google's Web results, asked for in place of an ordinary page.
     web: bool = False
+    #: Why there is no page although Google has one; the other fields say nothing then.
+    error: str | None = None
 
 
 class BrowserSession:

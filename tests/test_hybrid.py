@@ -814,10 +814,18 @@ def test_web_results_turned_down_are_not_followed():
 
 
 def test_the_query_ends_where_its_web_results_do():
-    for last in (NO_NEXT, pages.NO_JS_PAGE):
-        client = Client(list(map(Response, [NO_NEXT, SERVED.html, last])))
-        s, _ = session(client)
+    client = Client(list(map(Response, [NO_NEXT, SERVED.html, NO_NEXT])))
+    s, _ = session(client)
+    s.search("a b")
+    s.follow_web_results("a b", 1, s.web_results("a b"))
+    assert s.next_page().error is None
+    assert s.next_page() is None and len(client.sent) == 3
+
+
+def test_a_next_page_of_web_results_that_does_not_load_is_an_error_not_the_end():
+    for bad in (Response(pages.NO_JS_PAGE), RuntimeError("timed out")):
+        s, _ = session(Client([Response(NO_NEXT), Response(SERVED.html), bad]))
         s.search("a b")
         s.follow_web_results("a b", 1, s.web_results("a b"))
-        s.next_page()
-        assert s.next_page() is None and len(client.sent) == 3
+        assert s.next_page().error
+        assert s.next_page() is None
