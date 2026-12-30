@@ -195,6 +195,7 @@ def merge_stats(parts: Iterable[Stats]) -> Stats:
             "exits_unreachable",
             "exits_poisoned",
             "pages_http",
+            "pages_refilled",
             "bytes_total",
             "bytes_warm",
             "links_resolved",

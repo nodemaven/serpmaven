@@ -208,6 +208,11 @@ class Settings:
     #: the organic links without the AI Overview, "People also ask" or related
     #: searches, on a lighter page.
     lean: bool = False
+    #: When a page looks thin (see `quality.FULL_RELATED`), ask Google's Web
+    #: results for the same query over HTTP on the same exit and take the organic
+    #: results from there; every other block stays the page's own. Needs the
+    #: hybrid; `lean` pages are Web results already.
+    web_refill: bool = True
     #: A browser profile directory of the user's own, usually signed in to a
     #: Google account (`serpmaven signin`): every proxy IP opens it instead of
     #: a fresh profile, with no warm-up and no cookie sets, and it is never
@@ -292,7 +297,8 @@ def profile_session_id(profile: str) -> str:
 
 def filter_params(s: Settings) -> dict[str, str]:
     """What a record's `search_parameters` carry for these settings' location and
-    filters (`location`, `tbs`, `pws`, `nfpr`, `cr`, `lr`, `udm`), as written there."""
+    filters (`location`, `tbs`, `pws`, `nfpr`, `cr`, `lr`, `udm`), as written there,
+    and `web_refill` when it is off."""
     shown = {
         k: v
         for k, v in browser.url_params(
@@ -308,7 +314,13 @@ def filter_params(s: Settings) -> dict[str, str]:
     }
     if s.location:
         shown["location"] = s.location
+    if not s.web_refill and not s.lean:
+        shown["web_refill"] = "off"
     return shown
+
+
+def _titles(record: dict[str, Any]) -> list[str]:
+    return [r.get("title") or "" for r in record.get("organic_results") or []]
 
 
 class Breaker:
@@ -371,6 +383,11 @@ class Identity:
     #: The last served pages judged against their query, True where the
     #: titles have little to do with it.
     low_relevance: deque[bool] = field(default_factory=lambda: deque(maxlen=quality.POISON_WINDOW))
+    #: Whether each of the last first pages looked thin.
+    thin: deque[bool] = field(default_factory=lambda: deque(maxlen=quality.THIN_WINDOW))
+    #: The query being read took its first page's organic results from the Web
+    #: results, so its next pages do too.
+    web_refilled: bool = False
     #: When the last results page on this exit finished, for the gap.
     last_page_at: float = 0.0
     _window: dict[str, int] = field(default_factory=dict, repr=False)
@@ -412,6 +429,7 @@ class Stats:
     exits_unreachable: int = 0
     exits_poisoned: int = 0
     pages_http: int = 0
+    pages_refilled: int = 0
     bytes_total: int = 0
     bytes_warm: int = 0
     links_resolved: int = 0
@@ -453,6 +471,7 @@ class Stats:
             "exits_unreachable": self.exits_unreachable,
             "exits_poisoned": self.exits_poisoned,
             "pages_http": self.pages_http,
+            "pages_refilled": self.pages_refilled,
             "links_resolved": resolved,
             "links_failed": failed,
         }
@@ -514,6 +533,9 @@ class Pinned:
 
     def next_page(self) -> Any:
         return self._call(self.session.next_page)
+
+    def web_results(self, query: str, page: int = 1) -> Any:
+        return self._call(getattr(self.session, "web_results", lambda *_: None), query, page)
 
     def needs_restart(self) -> bool:
         return self._call(getattr(self.session, "needs_restart", lambda: False))
@@ -874,13 +896,18 @@ class Scraper:
     def _drop_poisoned(self, record: dict[str, Any]) -> None:
         """Results for other queries than the one asked: Google's answer to some
         automated traffic. The page is not returned and the exit is retired."""
-        self._finish(record)
-        self.stats.pages_served -= 1
-        if record["search_metadata"]["fetched_with"] == "http":
-            self.stats.pages_http -= 1
-        self.stats.exits_poisoned += 1
+        self._uncount(record)
         self._retire("poisoned")
         self._count_failure()
+
+    def _uncount(self, record: dict[str, Any]) -> None:
+        """Take a poisoned page back out of the run's counts."""
+        self._finish(record)
+        meta = record["search_metadata"]
+        self.stats.pages_served -= 1
+        self.stats.pages_http -= meta["fetched_with"] == "http"
+        self.stats.pages_refilled -= "organic_from" in meta
+        self.stats.exits_poisoned += 1
 
     def _count_served(self, identity: Identity, more: bool) -> None:
         """A query's first page was served on `identity`."""
@@ -1022,16 +1049,13 @@ class Scraper:
                 before,
                 saved,
                 seen=seen,
-                drop_repeats=signed_out and (page - 1) * 10 >= browser.SIGN_IN_FROM,
+                drop_repeats=identity.web_refilled
+                or (signed_out and (page - 1) * 10 >= browser.SIGN_IN_FROM),
             )
             if self._poisoned(identity, query, record):
                 # Later pages are judged like the first: a poisoned page 2
                 # ends the query's pages and the exit, and is not returned.
-                self._finish(record)
-                self.stats.pages_served -= 1
-                if record["search_metadata"]["fetched_with"] == "http":
-                    self.stats.pages_http -= 1
-                self.stats.exits_poisoned += 1
+                self._uncount(record)
                 self._retire("poisoned")
                 yield self._failed(query, page, None, "results unrelated to the query", identity)
                 return
@@ -1052,7 +1076,7 @@ class Scraper:
             self.stats._links = self._resolver
         return self._resolver
 
-    def _keep(self, fetched, query: str, page: int, verdict: Verdict) -> str | None:
+    def _keep(self, fetched, query: str, page: int | str, verdict: Verdict) -> str | None:
         if not self.settings.save_html:
             return None
         folder = Path(self.settings.save_html)
@@ -1077,15 +1101,18 @@ class Scraper:
         seen: set[tuple[str, str]] | None = None,
         drop_repeats: bool = False,
     ) -> dict[str, Any]:
+        timings = dict(getattr(fetched, "timings", None) or {})
+        mark = time.monotonic()
+        parsed = parse_serp(fetched.html)
+        timings["parse"] = round(time.monotonic() - mark, 2)
+        web = self._refill(identity, query, page, verdict, parsed)
+        if web is not None:
+            timings["web_results"] = web.timings["http"]
         after = identity.bytes()
         identity.close_window()
         identity.last_page_at = time.monotonic()
         page_bytes = after - before if after is not None and before is not None else None
         self.stats.pages_served += 1
-        timings = dict(getattr(fetched, "timings", None) or {})
-        mark = time.monotonic()
-        parsed = parse_serp(fetched.html)
-        timings["parse"] = round(time.monotonic() - mark, 2)
         repeats = _drop_repeats(parsed, seen) if drop_repeats and seen is not None else 0
         if seen is not None:
             seen.update(_result_key(r) for r in parsed.get("organic_results") or [])
@@ -1111,6 +1138,10 @@ class Scraper:
             record["search_metadata"]["repeats_dropped"] = repeats
         if saved:
             record["search_metadata"]["raw_html_file"] = saved
+        if web is not None:
+            record["search_metadata"]["organic_from"] = "web_results"
+            if kept := self._keep(web, query, f"{page}_web", verdict):
+                record["search_metadata"]["web_results_html_file"] = kept
         resolver = self._links()
         limit = self._link_limit if self._link_limit is not None else self.settings.links
         if resolver is not None and limit != 0:
@@ -1127,13 +1158,49 @@ class Scraper:
                 _fill_links,
                 resolver,
                 record,
-                fetched.html,
+                fetched.html if web is None else web.html,
                 client,
                 limit,
                 failed,
                 self._link_top_up,
             )
         return record
+
+    def _refill(self, identity: Identity, query: str, page: int, verdict: Verdict, parsed: dict):
+        """Put the organic results of Google's Web results into `parsed` when the
+        page looks thin, and return the page they came from; None when the page
+        keeps its own. Later pages follow the first, so one query's pages come
+        from one list."""
+        s = self.settings
+        if page == 1:
+            identity.web_refilled = False
+        fetch = getattr(identity.session, "web_results", None)
+        if fetch is None or not s.web_refill or s.lean or verdict.kind != "ok":
+            return None
+        if page == 1:
+            thin = len(parsed.get("related_searches") or []) < quality.FULL_RELATED
+            identity.thin.append(thin)
+            wanted = thin or sum(identity.thin) >= quality.THIN_HITS
+        else:
+            # Signed out, pages past the sign-in page come from the "More results" loader.
+            signed_out = getattr(identity.session, "signed_out", True)
+            wanted = identity.web_refilled and not (
+                signed_out and (page - 1) * 10 >= browser.SIGN_IN_FROM
+            )
+        if not wanted or quality.unrelated(query, _titles(parsed)):
+            return None  # a page for another query is the poison check's to judge
+        try:
+            web = fetch(query, page)
+            organic = parse_serp(web.html).get("organic_results") if web is not None else None
+        except Exception as exc:  # the page itself is served; only the extra request failed
+            self._event("web_results_failed", identity, reason=type(exc).__name__)
+            return None
+        if not organic or quality.unrelated(query, _titles({"organic_results": organic})):
+            return None
+        parsed["organic_results"] = organic
+        identity.web_refilled = True
+        self.stats.pages_refilled += 1
+        return web
 
     def _links_ready(self, record: dict[str, Any]) -> bool:
         job = self._link_jobs.get(id(record))
@@ -1180,8 +1247,7 @@ class Scraper:
         return bool(check and check())
 
     def _poisoned(self, identity: Identity, query: str, record: dict[str, Any]) -> bool:
-        titles = [r.get("title") or "" for r in record.get("organic_results") or []]
-        unrelated = quality.unrelated(query, titles)
+        unrelated = quality.unrelated(query, _titles(record))
         if unrelated is not None:
             identity.low_relevance.append(unrelated)
         return sum(identity.low_relevance) >= quality.POISON_HITS

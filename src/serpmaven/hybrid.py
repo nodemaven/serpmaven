@@ -428,10 +428,18 @@ class HybridSession:
         #: A new exit's first search goes through the browser: the HTTP side
         #: with a copied profile's cookies is refused on an exit's first query.
         self._opened_served = False
+        #: The last request over HTTP brought results: the Web results are asked
+        #: for only then, since asking right after an exit's first browser page
+        #: gets most exits refused.
+        self._http_served = False
 
     @property
     def profile_dir(self) -> str | None:
         return self.inner.profile_dir
+
+    @property
+    def signed_out(self) -> bool:
+        return getattr(self.inner, "signed_out", True)
 
     @property
     def http_off(self) -> bool:
@@ -555,7 +563,7 @@ class HybridSession:
             query, page, html = self._last
             if 'id="pnnext"' not in html:
                 return None  # Google has no further page
-            if page * 10 >= SIGN_IN_FROM and getattr(self.inner, "signed_out", True):
+            if page * 10 >= SIGN_IN_FROM and self.signed_out:
                 return self._more_results(query, page + 1, html)
             fetched = self._fetch(query, page + 1) if self._usable() else None
             if fetched is not None:
@@ -634,14 +642,9 @@ class HybridSession:
         if not self._cookie:
             self._cookie = self.inner.google_cookies()
         mark = time.monotonic()
+        served_before, self._http_served = self._http_served, False
         try:
-            headers = replay_headers(self._headers.request, self._cookie)
-            if self._cut_pages:
-                response = self._client().get(url, headers=headers, stream=True)
-                html = read_until(response, FOOTER)
-            else:
-                response = self._client().get(url, headers=headers)
-                html = response.text
+            response, html = self._get(url)
         except Exception as exc:
             self._end_series("error", type(exc).__name__)
             return None
@@ -651,6 +654,7 @@ class HybridSession:
         if next_link:
             html = more_results_page(html, response.status_code, next_link, start)
             if html is None:
+                self._http_served = served_before
                 return Fetched(str(response.url), response.status_code, "")
         verdict = classify(response.url, html, response.status_code)
         if not verdict.served:
@@ -662,6 +666,7 @@ class HybridSession:
         ):
             self._end_series("empty")
             return None
+        self._http_served = True
         self._series += 1
         if self._series == GOOD_SERIES:
             # A long series clears the run's count of exits that stepped back,
@@ -675,6 +680,44 @@ class HybridSession:
             html=html,
             timings={"http": load},
         )
+
+    def _get(self, url: str) -> tuple[Any, str]:
+        """The response for `url` with the browser's headers, and its page."""
+        headers = replay_headers(self._headers.request, self._cookie)
+        if self._cut_pages:
+            response = self._client().get(url, headers=headers, stream=True)
+            return response, read_until(response, FOOTER)
+        response = self._client().get(url, headers=headers)
+        return response, response.text
+
+    def web_results(self, query: str, page: int = 1) -> Fetched | None:
+        """Google's Web results (`udm=14`) for `query` over HTTP, for a page
+        already served whose organic results are thin. None when the last request
+        over HTTP brought no results, or when this one does not; the exit's next
+        search goes on as if it had not been asked."""
+        if not self._usable() or not self._http_served:
+            return None
+        params = {**(getattr(self.inner, "params", None) or {}), "udm": "14"}
+        hl = self._locale.get("hl") or self.inner.hl
+        gl = self._locale.get("gl") or self.inner.gl
+        url = results_url(query, hl, gl, (page - 1) * 10, params)
+        if not self._cookie:
+            self._cookie = self.inner.google_cookies()
+        mark = time.monotonic()
+        self._http_served = False
+        try:
+            response, html = self._get(url)
+        except Exception as exc:
+            self._emit({"event": "web_results_failed", "reason": type(exc).__name__})
+            return None
+        self._cookie = fold_cookies(self._cookie, set_cookie_headers(response), self._deleted)
+        verdict = classify(response.url, html, response.status_code)
+        if verdict.kind != "ok":
+            self._emit({"event": "web_results_failed", "reason": verdict.kind})
+            return None
+        self._http_served = True
+        load = round(time.monotonic() - mark, 2)
+        return Fetched(str(response.url), response.status_code, html, timings={"http": load})
 
     def _unserved(self, kind: str, response: Any, html: str, load: float) -> Fetched | None:
         """A page over HTTP that is not results. The sign-in page is Google's

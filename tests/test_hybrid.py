@@ -727,3 +727,43 @@ def test_without_cut_pages_the_response_is_read_as_before():
     s, _ = session(client)
     s.search("best running shoes")
     assert client.options == {}
+
+
+def test_web_results_wait_for_a_page_served_over_http():
+    refill = SERVED.html + "<!-- web -->"
+    client = Client([Response(SERVED.html), Response(refill, set_cookie=["NID=2"])])
+    s, _ = session(client, opened=False)
+    s.search("a b", gl="us")
+    assert s.web_results("a b") is None and client.sent == []
+    s.search("c d", gl="us")
+    web = s.web_results("c d")
+    query = parse_qs(urlsplit(client.sent[-1][0]).query)
+    assert query["udm"] == ["14"] and query["q"] == ["c d"] and query["gl"] == ["us"]
+    assert web.html == refill and "NID=2" in s._cookie
+    # The page itself is still what "next page" and the links go by.
+    assert s._last == ("c d", 1, SERVED.html)
+
+
+def test_web_results_ask_for_the_page_asked_with_its_filters():
+    client = Client([Response(SERVED.html)] * 2)
+    inner = Inner()
+    inner.params = {"tbs": "qdr:w"}
+    s, _ = session(client, inner=inner)
+    s.search("a b")
+    s.web_results("a b", 2)
+    query = parse_qs(urlsplit(client.sent[-1][0]).query)
+    assert query["start"] == ["10"] and query["tbs"] == ["qdr:w"] and query["udm"] == ["14"]
+
+
+def test_refused_web_results_are_not_asked_again_until_a_page_is_served_over_http():
+    for bad in (Response(pages.NO_JS_PAGE), RuntimeError("timed out")):
+        client = Client([Response(SERVED.html), bad, Response(SERVED.html), Response(SERVED.html)])
+        s, _ = session(client)
+        events = []
+        s._emit = events.append
+        s.search("a b")
+        assert s.web_results("a b") is None
+        assert events[-1]["event"] == "web_results_failed"
+        assert s.web_results("a b") is None and len(client.sent) == 2
+        assert s.search("c d").timings["http"] >= 0 and s.inner.searched == []
+        assert s.web_results("c d") is not None
