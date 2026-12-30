@@ -537,6 +537,9 @@ class Pinned:
     def web_results(self, query: str, page: int = 1) -> Any:
         return self._call(getattr(self.session, "web_results", lambda *_: None), query, page)
 
+    def follow_web_results(self, query: str, page: int, web: Any) -> None:
+        self._call(self.session.follow_web_results, query, page, web)
+
     def needs_restart(self) -> bool:
         return self._call(getattr(self.session, "needs_restart", lambda: False))
 

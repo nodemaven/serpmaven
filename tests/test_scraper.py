@@ -2090,6 +2090,18 @@ def test_a_query_whose_page_has_no_next_link_goes_on_from_its_web_results():
     assert s.stats.pages_refilled == 2
 
 
+def test_a_spare_exit_refills_its_pages_too():
+    cls = type("Session", (RefillSession,), {})
+    script = [[Fetched(SEARCH, 200, THIN)] for _ in range(2)]
+    s = scraper(script, spare_settings(max_queries_per_exit=1), cls=cls)
+    records = list(s.run(["pizza new york", "pizza new york 2"]))
+    assert [_first(r) for r in records] == ["Pizza in New York from the web"] * 2
+    assert [x.followed[0][:2] for x in FakeSession.opened] == [
+        ("pizza new york", 1),
+        ("pizza new york 2", 1),
+    ]
+
+
 def test_a_page_keeps_its_own_next_link():
     web = RefillSession.web.replace("start=10", "start=10&amp;udm=14")
     _, records, _ = _refill_run([THIN], ["pizza new york"], web=web)
