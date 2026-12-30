@@ -537,6 +537,9 @@ class Pinned:
     def web_results(self, query: str, page: int = 1) -> Any:
         return self._call(getattr(self.session, "web_results", lambda *_: None), query, page)
 
+    def follow_web_results(self, query: str, page: int, web: Any) -> None:
+        self._call(self.session.follow_web_results, query, page, web)
+
     def needs_restart(self) -> bool:
         return self._call(getattr(self.session, "needs_restart", lambda: False))
 
@@ -1024,6 +1027,10 @@ class Scraper:
                 return
             if fetched is None:
                 return  # Google has no further page for this query.
+            if fetched.error:
+                # Google has the page, but it did not come; the exit is kept.
+                yield self._failed(query, page, None, fetched.error, identity)
+                return
             identity.queries += 1
             verdict = classify(fetched.url, fetched.html, fetched.status)
             self._event("query", identity, q=query, page=page, verdict=verdict.kind)
@@ -1105,7 +1112,9 @@ class Scraper:
         mark = time.monotonic()
         parsed = parse_serp(fetched.html)
         timings["parse"] = round(time.monotonic() - mark, 2)
-        web = self._refill(identity, query, page, verdict, parsed)
+        whole = getattr(fetched, "web", False)  # the page itself is the Web results
+        web = None if whole else self._refill(identity, query, page, verdict, parsed)
+        self.stats.pages_refilled += whole or web is not None
         if web is not None:
             timings["web_results"] = web.timings["http"]
         after = identity.bytes()
@@ -1138,10 +1147,8 @@ class Scraper:
             record["search_metadata"]["repeats_dropped"] = repeats
         if saved:
             record["search_metadata"]["raw_html_file"] = saved
-        if web is not None:
-            record["search_metadata"]["organic_from"] = "web_results"
-            if kept := self._keep(web, query, f"{page}_web", verdict):
-                record["search_metadata"]["web_results_html_file"] = kept
+        if whole or web is not None:
+            self._note_web_results(record, web, query, page, verdict)
         resolver = self._links()
         limit = self._link_limit if self._link_limit is not None else self.settings.links
         if resolver is not None and limit != 0:
@@ -1165,6 +1172,14 @@ class Scraper:
                 self._link_top_up,
             )
         return record
+
+    def _note_web_results(self, record, web, query, page, verdict) -> None:
+        """Mark a record whose organic results are Google's Web results. `web` is
+        the page they came from, None when that is the page of the record."""
+        meta = record["search_metadata"]
+        meta["organic_from"] = "web_results"
+        if web is not None and (kept := self._keep(web, query, f"{page}_web", verdict)):
+            meta["web_results_html_file"] = kept
 
     def _refill(self, identity: Identity, query: str, page: int, verdict: Verdict, parsed: dict):
         """Put the organic results of Google's Web results into `parsed` when the
@@ -1191,15 +1206,18 @@ class Scraper:
             return None  # a page for another query is the poison check's to judge
         try:
             web = fetch(query, page)
-            organic = parse_serp(web.html).get("organic_results") if web is not None else None
+            found = parse_serp(web.html) if web is not None else {}
         except Exception as exc:  # the page itself is served; only the extra request failed
             self._event("web_results_failed", identity, reason=type(exc).__name__)
             return None
+        organic = found.get("organic_results")
         if not organic or quality.unrelated(query, _titles({"organic_results": organic})):
             return None
         parsed["organic_results"] = organic
+        if not parsed["pagination"].get("next") and found["pagination"].get("next"):
+            parsed["pagination"] = found["pagination"]  # the query goes on from these
         identity.web_refilled = True
-        self.stats.pages_refilled += 1
+        identity.session.follow_web_results(query, page, web)
         return web
 
     def _links_ready(self, record: dict[str, Any]) -> bool:

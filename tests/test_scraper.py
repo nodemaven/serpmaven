@@ -1950,6 +1950,9 @@ class RefillSession(FakeSession):
             raise self.web
         return self.web and Fetched(SEARCH, 200, self.web, timings={"http": 0.5})
 
+    def follow_web_results(self, query, page, web):
+        self.__dict__.setdefault("followed", []).append((query, page, web.html))
+
 
 def _refill_run(script, queries, web=RefillSession.web, events=None, **settings):
     cls = type("Session", (RefillSession,), {"web": web})
@@ -2004,6 +2007,7 @@ def test_a_page_keeps_its_results_when_the_web_results_do_not_help(web):
     s, records, _ = _refill_run([THIN], ["pizza new york"], web=web, events=events)
     assert _first(records[0]) == "Pizza in New York" and s.stats.pages_refilled == 0
     assert "organic_from" not in records[0]["search_metadata"]
+    assert not hasattr(FakeSession.opened[0], "followed")
     failed = [e for e in events if e["event"] == "web_results_failed"]
     assert len(failed) == isinstance(web, Exception)
 
@@ -2062,3 +2066,57 @@ def test_a_run_without_the_refill_says_so_in_its_search_parameters():
     assert "web_refill" not in on[0]["search_parameters"]
     assert off[0]["search_parameters"]["web_refill"] == "off"
     assert "web_refill" not in filter_params(Settings(lean=True, web_refill=False))
+
+
+def test_a_query_whose_page_has_no_next_link_goes_on_from_its_web_results():
+    class Session(RefillSession):
+        def next_page(self):
+            return Fetched(
+                SEARCH, 200, _page(["Pizza in New York, page 2"]), timings={"http": 0.5}, web=True
+            )
+
+    thin = THIN.replace('id="pnnext"', 'id="other"')
+    settings = Settings(gap_seconds=(0, 0), dwell_seconds=(0, 0), pages=2)
+    s = scraper([[Fetched(SEARCH, 200, thin)]], settings, cls=Session)
+    first, second = s.run(["pizza new york"])
+    # The record says there is more, so --resume and the cache do not take page 1 for the last.
+    assert "start=10" in first["pagination"]["next"]
+    assert _first(second) == "Pizza in New York, page 2"
+    assert second["search_metadata"]["organic_from"] == "web_results"
+    assert "web_results" not in second["search_metadata"]["timings"]
+    # Page 2 is the Web results already: they are not asked for again.
+    assert FakeSession.opened[0].asked == [("pizza new york", 1)]
+    assert FakeSession.opened[0].followed == [("pizza new york", 1, Session.web)]
+    assert s.stats.pages_refilled == 2
+
+
+def test_a_next_page_that_did_not_load_is_a_failed_record_and_keeps_the_exit():
+    class Session(RefillSession):
+        def next_page(self):
+            return Fetched("", 0, "", web=True, error="did not load")
+
+    settings = Settings(gap_seconds=(0, 0), dwell_seconds=(0, 0), pages=3)
+    s = scraper([[Fetched(SEARCH, 200, THIN)] * 2], settings, cls=Session)
+    records = list(s.run(["pizza new york", "pizza new york 2"]))
+    status = [r["search_metadata"]["status"] for r in records]
+    assert status == ["Success", "Error"] * 2
+    assert "did not load" in str(records[1])
+    assert len(FakeSession.opened) == 1 and s.stats.pages_served == 2
+
+
+def test_a_spare_exit_refills_its_pages_too():
+    cls = type("Session", (RefillSession,), {})
+    script = [[Fetched(SEARCH, 200, THIN)] for _ in range(2)]
+    s = scraper(script, spare_settings(max_queries_per_exit=1), cls=cls)
+    records = list(s.run(["pizza new york", "pizza new york 2"]))
+    assert [_first(r) for r in records] == ["Pizza in New York from the web"] * 2
+    assert [x.followed[0][:2] for x in FakeSession.opened] == [
+        ("pizza new york", 1),
+        ("pizza new york 2", 1),
+    ]
+
+
+def test_a_page_keeps_its_own_next_link():
+    web = RefillSession.web.replace("start=10", "start=10&amp;udm=14")
+    _, records, _ = _refill_run([THIN], ["pizza new york"], web=web)
+    assert "udm" not in records[0]["pagination"]["next"]

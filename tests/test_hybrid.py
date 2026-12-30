@@ -2,6 +2,7 @@
 browser and a fake HTTP client."""
 
 import json
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import pages
@@ -11,6 +12,7 @@ from serpmaven.browser import Fetched, more_results_page, more_results_url, resu
 from serpmaven.classify import classify
 from serpmaven.hybrid import Headers, HybridSession, LinkClient
 from serpmaven.parse import parse_serp
+from serpmaven.scraper import Scraper, Settings
 
 SEARCH = "https://www.google.com/search?q=x"
 SERVED = Fetched(SEARCH, 200, pages.results_page())
@@ -767,3 +769,86 @@ def test_refused_web_results_are_not_asked_again_until_a_page_is_served_over_htt
         assert s.web_results("a b") is None and len(client.sent) == 2
         assert s.search("c d").timings["http"] >= 0 and s.inner.searched == []
         assert s.web_results("c d") is not None
+
+
+NO_NEXT = SERVED.html.replace('id="pnnext"', 'id="other"')
+
+
+def test_a_page_without_a_next_link_is_followed_from_its_web_results():
+    answers = [NO_NEXT, *[SERVED.html] * 3, pages.MORE_RESULTS]
+    client = Client(list(map(Response, answers)))
+    s, _ = session(client)
+    s.search("a b")
+    s.follow_web_results("a b", 1, s.web_results("a b"))
+    second, third, fourth = s.next_page(), s.next_page(), s.next_page()
+    assert (second.web, third.web, fourth.web) == (True, True, False)
+    asked = [parse_qs(urlsplit(url).query) for url, *_ in client.sent[2:]]
+    assert [a["start"] for a in asked] == [["10"], ["20"], ["30"]]
+    assert [a.get("udm") for a in asked] == [["14"], ["14"], None] and "asearch" in asked[2]
+    assert s.inner.opened == []
+
+
+def test_a_browser_page_without_a_next_link_is_followed_from_its_web_results():
+    client = Client(list(map(Response, [SERVED.html, SERVED.html, SERVED.html])))
+    s, _ = session(client)
+    s.search("a b")
+    s._browser(lambda: SERVED, "c d")
+    s.follow_web_results("c d", 1, s.web_results("c d"))
+    s.inner.next_page = lambda: None
+    assert s.next_page().web and "q=c+d" in client.sent[-1][0]
+
+
+def test_the_web_results_of_one_query_do_not_continue_another():
+    client = Client(list(map(Response, [NO_NEXT, SERVED.html, NO_NEXT])))
+    s, _ = session(client)
+    s.search("a b")
+    s.follow_web_results("a b", 1, s.web_results("a b"))
+    s.search("c d")
+    assert s.next_page() is None and len(client.sent) == 3
+
+
+def test_web_results_turned_down_are_not_followed():
+    client = Client(list(map(Response, [NO_NEXT, SERVED.html])))
+    s, _ = session(client)
+    s.search("a b")
+    s.web_results("a b")
+    assert s.next_page() is None and len(client.sent) == 2
+
+
+def test_a_query_goes_on_from_its_web_results_only_when_the_scraper_took_them():
+    thin = pages.results_page(ai_overview=pages.ai_overview_block())
+    thin = thin.replace('id="pnnext"', 'id="other"')
+    results = "".join(
+        f'<div class="MjjYud"><div class="tF2Cxc"><a href="https://site{n}.example/">'
+        f"<h3>{title}</h3></a></div></div>"
+        for n, title in enumerate(["Knitting", "Chess", "Tax law"] * 6)
+    )
+    rso = SERVED.html.index(">", SERVED.html.index('id="rso"')) + 1
+    web_page = SERVED.html[:rso] + results + SERVED.html[rso:]
+    for query, taken in (("knitting chess tax law", True), ("pizza new york", False)):
+        s, _ = session(Client(list(map(Response, [thin, web_page, SERVED.html]))))
+        page = s.search(query)
+        parsed = {"organic_results": [], "related_searches": [], "pagination": {}}
+        identity = SimpleNamespace(session=s, thin=[], web_refilled=False)
+        verdict = classify(page.url, page.html, page.status)
+        web = Scraper(None, Settings())._refill(identity, query, 1, verdict, parsed)
+        assert (web is not None) is taken
+        assert 'id="pnnext"' in web_page and (s.next_page() is not None) is taken
+
+
+def test_the_query_ends_where_its_web_results_do():
+    client = Client(list(map(Response, [NO_NEXT, SERVED.html, NO_NEXT])))
+    s, _ = session(client)
+    s.search("a b")
+    s.follow_web_results("a b", 1, s.web_results("a b"))
+    assert s.next_page().error is None
+    assert s.next_page() is None and len(client.sent) == 3
+
+
+def test_a_next_page_of_web_results_that_does_not_load_is_an_error_not_the_end():
+    for bad in (Response(pages.NO_JS_PAGE), RuntimeError("timed out")):
+        s, _ = session(Client([Response(NO_NEXT), Response(SERVED.html), bad]))
+        s.search("a b")
+        s.follow_web_results("a b", 1, s.web_results("a b"))
+        assert s.next_page().error
+        assert s.next_page() is None

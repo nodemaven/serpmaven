@@ -28,6 +28,7 @@ import re
 import tempfile
 import threading
 import time
+from dataclasses import replace
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
@@ -420,6 +421,9 @@ class HybridSession:
         self._last: tuple[str, int, str] | None = None
         self._locale: dict[str, str | None] = {}
         self._last_source: str | None = None
+        #: (query, page number, html) of the Web results the last page took its
+        #: organic results from: without a "Next" link it is followed from theirs.
+        self._web: tuple[str, int, str] | None = None
         #: A served browser search happened while a NetLog was being recorded.
         self._recorded = False
         #: A recorded NetLog held no request; this session does not try again.
@@ -550,6 +554,7 @@ class HybridSession:
 
     def search(self, query: str, hl: str | None = None, gl: str | None = None) -> Fetched:
         self._locale = {k: v for k, v in (("hl", hl), ("gl", gl)) if v}
+        self._web = None
         if self._usable():
             fetched = self._fetch(query, 1)
             if fetched is not None:
@@ -557,6 +562,27 @@ class HybridSession:
         return self._browser(lambda: self.inner.search(query, **self._locale), query)
 
     def next_page(self) -> Fetched | None:
+        web, self._web = self._web, None
+        return self._follow() or self._follow_web(web)
+
+    def _follow_web(self, web: tuple[str, int, str] | None) -> Fetched | None:
+        """The next page from the Web results of a page that ends its query: a
+        thin page may lack the "Next" link those have. The page after it is Web
+        results too, since Google has no ordinary one to offer."""
+        if web is None or 'id="pnnext"' not in web[2]:
+            return None
+        query, page, html = web
+        if page * 10 >= SIGN_IN_FROM and self.signed_out:
+            return self._more_results(query, page + 1, html)
+        fetched = self.web_results(query, page + 1)
+        if fetched is None:
+            return Fetched("", 0, "", web=True, error="the next page of Web results did not load")
+        self._last_source = "http"
+        self._last = (query, page + 1, "")
+        self.follow_web_results(query, page + 1, fetched)
+        return replace(fetched, web=True)
+
+    def _follow(self) -> Fetched | None:
         if self._last_source == "http" and self._last is not None:
             # The browser is not on this query's page, so its "Next" would be
             # another query's: the next page is opened from the query itself.
@@ -718,6 +744,11 @@ class HybridSession:
         self._http_served = True
         load = round(time.monotonic() - mark, 2)
         return Fetched(str(response.url), response.status_code, html, timings={"http": load})
+
+    def follow_web_results(self, query: str, page: int, web: Fetched) -> None:
+        """Page `page` of `query` shows the results of `web`, so the query may go
+        on from there. Web results the caller turned down are not followed."""
+        self._web = (query, page, web.html)
 
     def _unserved(self, kind: str, response: Any, html: str, load: float) -> Fetched | None:
         """A page over HTTP that is not results. The sign-in page is Google's

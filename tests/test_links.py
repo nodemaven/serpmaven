@@ -3,6 +3,7 @@
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 
 import pytest
 
@@ -512,7 +513,7 @@ def test_a_link_held_again_gets_one_more_round_and_then_is_left(monkeypatch):
 
 
 def test_a_hold_longer_than_worth_waiting_is_not_waited(monkeypatch):
-    results, asked, slept, _ = held_page_resolver(
+    results, asked, slept, resolver = held_page_resolver(
         monkeypatch,
         {
             PING_A: [(200, "", interstitial("AAA", links.HELD_WAIT_MAX_S + 1))],
@@ -521,6 +522,32 @@ def test_a_hold_longer_than_worth_waiting_is_not_waited(monkeypatch):
     )
     assert [r["link"] for r in results] == [None, "https://bbb.example/"]
     assert asked == [PING_A, PING_B] and slept == []
+    assert resolver.outcomes == {"held": 1, "held_unresolved": 1}
+
+
+def test_the_delays_of_a_page_with_ten_links_are_waited_out(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(links, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(links, "_sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    delays = {f"T{n}": d for n, d in enumerate([4, 8, 18, 26, 34, 41, 49, 56, 62, 72])}
+    due = {}
+
+    def get(path, timeout):
+        clock[0] += 0.7  # what one request takes
+        token = path.split("url=")[1]
+        if token not in due:
+            due[token] = clock[0] + delays[token]
+            return 200, "", interstitial(token, delays[token])
+        assert clock[0] >= due[token]
+        return 302, f"https://{token.lower()}.example/", ""
+
+    results = [
+        {"link": None, "redirect_link": f"https://www.google.com/goto?url={t}"} for t in delays
+    ]
+    resolver = LinkResolver(None, relay_factory=None)
+    resolver.fill_from_pings(results, "<html></html>", get, {"pings_empty": True})
+    assert [r["link"] for r in results] == [f"https://t{n}.example/" for n in range(10)]
+    assert resolver.outcomes == {"held": 10, "held_resolved": 10}
 
 
 def test_a_refusal_while_following_held_links_ends_it_for_the_page(monkeypatch):

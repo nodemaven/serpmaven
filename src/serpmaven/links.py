@@ -52,10 +52,11 @@ PING_BUDGET_S = 30.0
 #: Google answers some result links with a "Verifying your request" page that
 #: refreshes to the same /goto after a delay, and that /goto then redirects to
 #: the result. Seconds a page may spend asking those links again.
-HELD_BUDGET_S = 75.0
+HELD_BUDGET_S = 105.0
 #: The longest refresh delay worth waiting out; a link held longer stays empty.
-#: Google's delays on this page run up to about a minute.
-HELD_WAIT_MAX_S = 60
+#: Google's delays grow with each link asked of a page: the tenth can be held for
+#: well over a minute.
+HELD_WAIT_MAX_S = 90
 #: Times a held link is asked again before it is left empty.
 HELD_ROUNDS = 2
 #: Seconds added to the refresh delay before asking again.
@@ -375,6 +376,10 @@ class LinkResolver:
             if hold is not None and hold[0] <= HELD_WAIT_MAX_S:
                 self._note("held")
                 held.append((time.monotonic() + hold[0], result, hold[1], 1, challenged))
+            elif hold is not None:
+                self._note("held")
+                self._note("held_unresolved")
+                self._count(result, None)
             elif link or time.monotonic() < deadline:
                 self._count(result, link)
             else:
