@@ -6,6 +6,11 @@ wall and following "Next" - in an actual Patchright browser. Skipped when
 Patchright or its browser is not installed.
 """
 
+import os
+import signal
+import subprocess
+import time
+
 import fakegoogle
 import pytest
 
@@ -13,7 +18,7 @@ patchright = pytest.importorskip("patchright.sync_api")
 
 from urllib.parse import urlsplit  # noqa: E402
 
-from serpmaven import browser  # noqa: E402
+from serpmaven import browser, leftovers  # noqa: E402
 from serpmaven.classify import classify  # noqa: E402
 
 
@@ -148,3 +153,49 @@ def test_donor_cookies_are_in_the_browser_before_the_first_page_and_survive_a_re
         assert "NID=donor" in fakegoogle.COOKIES_SEEN[-1]
     finally:
         session.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="elsewhere the browser ends with its driver")
+def test_close_leaves_no_browser_when_the_driver_died():
+    """A busy page outlives a killed driver on Windows; `close()` still ends it."""
+    try:
+        # The full browser: a page of the headless shell ends by itself.
+        session = browser.BrowserSession(None, headless=True, channel="chromium").__enter__()
+    except Exception as exc:  # browser binary missing on this machine
+        pytest.skip(f"no Patchright browser: {exc}")
+    started = set()
+    try:
+        session.page.evaluate("setTimeout(() => { for (;;) {} }, 100)")
+        time.sleep(0.5)
+        driver = leftovers.driver_pid(session._pw)
+        started = _started_by(driver)
+        os.kill(driver, signal.SIGTERM)
+        time.sleep(0.5)
+    finally:
+        session.close()
+    assert started
+    deadline = time.monotonic() + 15
+    while (left := started & set(_processes())) and time.monotonic() < deadline:
+        time.sleep(0.5)
+    assert not left
+
+
+def _processes() -> dict[tuple[int, str], int]:
+    """(process id, start time) of every process and the id of its parent."""
+    ask = (
+        "Get-CimInstance Win32_Process | "
+        'ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId) $($_.CreationDate.Ticks)" }'
+    )
+    command = ["powershell", "-NoProfile", "-Command", ask]
+    out = subprocess.run(command, capture_output=True, text=True, check=True).stdout
+    rows = (line.split() for line in out.splitlines())
+    return {(int(r[0]), r[2]): int(r[1]) for r in rows if len(r) == 3}
+
+
+def _started_by(pid: int) -> set[tuple[int, str]]:
+    """The processes below `pid`."""
+    parents, found, above = _processes(), set(), {pid}
+    while new := {key for key, parent in parents.items() if parent in above} - found:
+        found |= new
+        above = {key[0] for key in new}
+    return found

@@ -22,6 +22,8 @@ from dataclasses import dataclass, field, replace
 from html import escape
 from urllib.parse import parse_qs, quote, urlencode, urlsplit, urlunsplit
 
+from . import leftovers
+
 HOME_URL = "https://www.google.com/?hl=en"
 
 
@@ -304,6 +306,7 @@ class BrowserSession:
         self._args = list(browser_args)
         self._pw = None
         self._context = None
+        self._job = None
         # A given directory is used as it is. It is removed on close unless
         # `keep_profile` says it belongs to the user (a signed-in profile).
         if keep_profile and not profile_dir:
@@ -382,6 +385,7 @@ class BrowserSession:
         from patchright.sync_api import sync_playwright
 
         self._pw = sync_playwright().start()
+        self._job = leftovers.tie(leftovers.driver_pid(self._pw))
         return self._pw.chromium.launch_persistent_context(
             user_data_dir=profile,
             headless=self._headless,
@@ -410,7 +414,8 @@ class BrowserSession:
                 step()
             except Exception:
                 pass
-        self._context = self._pw = self.page = None
+        leftovers.release(self._job)
+        self._context = self._pw = self._job = self.page = None
 
     # -- warming -------------------------------------------------------------
 
