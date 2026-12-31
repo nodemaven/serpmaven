@@ -161,7 +161,9 @@ def test_close_leaves_no_browser_when_the_driver_died():
     try:
         # The full browser: a page of the headless shell ends by itself.
         session = browser.BrowserSession(None, headless=True, channel="chromium").__enter__()
-    except Exception as exc:  # browser binary missing on this machine
+    except Exception as exc:
+        if "Executable doesn't exist" not in str(exc):
+            raise
         pytest.skip(f"no Patchright browser: {exc}")
     started = set()
     try:
