@@ -32,7 +32,7 @@
 
 | ✅ **100%** | 📉 **0.4 MB** | ⚡ **1.4 s** |
 |:---:|:---:|:---:|
-| success rate | per search | per search on a warm proxy IP |
+| success rate | per search | per results page on a warm proxy IP, links follow |
 
 <sub>Latest version benchmarks (v0.1)</sub>
 
