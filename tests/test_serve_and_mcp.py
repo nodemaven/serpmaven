@@ -1117,6 +1117,20 @@ def test_deep_reaches_the_scraper_from_the_api_and_the_tool(api, worker):
     assert len(worker.fake.calls) == calls
 
 
+@pytest.mark.parametrize(("pages", "deep"), [(1, 5), (2, 2), (3, 1)])
+def test_the_servers_own_deep_is_lowered_to_what_one_call_may_open(worker, pages, deep):
+    server = McpServer(worker, stdout=io.StringIO(), deep=10)
+    args = {"query": "q", "pages": pages}
+    rpc(server, "tools/call", {"name": "google_search", "arguments": args})
+    assert worker.fake.locales[-1] == {"deep": deep}
+    args["hl"] = "de"  # another search, so the first answer is not reused
+    null = {**args, "deep": None}
+    rpc(server, "tools/call", {"name": "google_search", "arguments": null})
+    assert worker.fake.locales[-1] == {"hl": "de", "deep": deep}
+    rpc(server, "tools/call", {"name": "google_search", "arguments": {**args, "deep": 0}})
+    assert worker.fake.locales[-1] == {"hl": "de", "deep": 0}
+
+
 def test_web_search_opens_no_pages(api, worker):
     request = urllib.request.Request(
         api() + "/web-search", b'{"query": "a", "count": 1}', {"Content-Type": "application/json"}

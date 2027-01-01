@@ -1021,7 +1021,7 @@ def _mcp(args) -> int:
         return 1
     with stack:
         try:
-            McpServer(worker).serve()
+            McpServer(worker, deep=args.deep).serve()
         finally:
             worker.stop()
     return 0

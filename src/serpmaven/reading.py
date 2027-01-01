@@ -74,8 +74,11 @@ def read_pages(resolver: Any, results: list[dict[str, Any]], count: int) -> None
         return
 
     def one(result: dict[str, Any]) -> None:
-        found = {"page_error": "its link did not resolve"}
-        if result.get("link") and resolver.proxy_url:
+        if not resolver.proxy_url:
+            found = {"page_error": "opening pages needs an http:// proxy"}
+        elif not result.get("link"):
+            found = {"page_error": "its link did not resolve"}
+        else:
             found = read_page(result["link"], resolver.proxy_url, resolver.pins)
         with resolver.lock:
             result.update(found)
@@ -98,7 +101,7 @@ def read_page(url: str, proxy_url: str, pins: dict[str, str] | None) -> dict[str
         return {"page_error": describe_error(exc)}
     if not text.strip():
         return {"page_error": "no text on the page (it may need JavaScript)"}
-    if len(text) > PAGE_CHARS or len(body) >= PAGE_BYTES:
+    if len(text) > PAGE_CHARS or len(body) > PAGE_BYTES:
         return {"page_text": text[:PAGE_CHARS], "page_truncated": True}
     return {"page_text": text}
 
@@ -164,9 +167,9 @@ def _fetch(url: str, proxy_url: str, pins: dict[str, str] | None) -> tuple[bytes
                 body = bytearray()
                 for chunk in response.iter_content():
                     body += chunk
-                    if len(body) >= PAGE_BYTES:
+                    if len(body) > PAGE_BYTES:
                         break
-                return bytes(body[:PAGE_BYTES]), content_type
+                return bytes(body), content_type
             finally:
                 response.close()
     raise Unreadable(f"more than {REDIRECTS} redirects")

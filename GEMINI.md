@@ -23,8 +23,9 @@ the session.
 ## Using `google_search`
 
 - Arguments: `query` (required); `pages` (1-3, default 1); `hl` (interface language, e.g.
-  `en`); `gl` (country the results are for, e.g. `us`); `deep` (0-5, default 0: how many
-  of the top results to open for their text, `page_text`; `pages` x `deep` is 5 at most).
+  `en`); `gl` (country the results are for, e.g. `us`); `deep` (0-5, default 0 or
+  the server's `--deep`: how many of the top results on each page to open for their text,
+  `page_text`; `pages` x `deep` is 5 at most).
 - The first call of a session can take a few minutes while a fresh proxy IP warms up;
   later calls take seconds. Say so instead of retrying.
 - Results come with position, title, link and snippet, plus "People also ask", related

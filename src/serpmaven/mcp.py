@@ -162,13 +162,17 @@ class McpServer:
         stdout: IO[str] | None = None,
         clock: Callable[[], float] = time.monotonic,
         unavailable: str | None = None,
+        deep: int = 0,
     ) -> None:
-        """`unavailable`: why searches cannot run (a setup error); every call then
+        """`deep`: the server's --deep, for calls that do not say.
+
+        `unavailable`: why searches cannot run (a setup error); every call then
         answers with it, so the agent can tell its user what to fix."""
         if worker is None and unavailable is None:
             raise ValueError("a server needs a worker or the reason it has none")
         self._worker = worker
         self._unavailable = unavailable
+        self._deep = deep
         self._clock = clock
         self._recent: dict[tuple, tuple[float, dict[str, Any]]] = {}
         # One message per line: "\n" exactly, not the platform's "\r\n".
@@ -231,7 +235,7 @@ class McpServer:
             raise _RpcError(-32602, f"unknown tool: {params.get('name')}")
         if self._unavailable:
             return _tool_error(f"serpmaven cannot search: {self._unavailable}")
-        key = _arguments(params.get("arguments") or {})
+        key = _arguments(params.get("arguments") or {}, self._deep)
         if isinstance(key, str):
             return _tool_error(key)
         query, pages, hl, gl, links, deep = key
@@ -275,7 +279,7 @@ class _RpcError(Exception):
         self.code = code
 
 
-def _arguments(args: dict[str, Any]) -> tuple | str:
+def _arguments(args: dict[str, Any], default_deep: int = 0) -> tuple | str:
     """(query, pages, hl, gl, links, deep) from a call's arguments, or what is wrong
     with them."""
     query = str(args.get("query") or "").strip()
@@ -290,6 +294,8 @@ def _arguments(args: dict[str, Any]) -> tuple | str:
     if links is not None and (not isinstance(links, int) or isinstance(links, bool) or links < 0):
         return "links must be an integer, 0 or more"
     deep = args.get("deep")
+    if deep is None:  # the server's own --deep is lowered to fit, not refused
+        deep = min(default_deep, MCP_DEEP_MAX // pages) or None
     if deep is not None and (type(deep) is not int or not 0 <= deep <= MCP_DEEP_MAX):
         return f"deep must be an integer from 0 to {MCP_DEEP_MAX}"
     if pages * (deep or 0) > MCP_DEEP_MAX:

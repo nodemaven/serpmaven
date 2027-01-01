@@ -343,7 +343,7 @@ In PowerShell, call `curl.exe` (plain `curl` there is another command).
 - `--prewarm` finds a proxy IP Google serves at startup, so the first request does not wait for a warm-up; `/health` answers 503 `warming` until then
 - Results pages are read one at a time on one held proxy IP; a page's links resolve in the background, so the next request starts while the last one waits for its links
 - `links=N` resolves the links of the first N organic results only (`0`: none)
-- `deep=N` opens the first N results of each page (up to 10) and adds their text as `page_text`
+- `deep=N` opens the first N results of each page (up to 10) and adds their text as `page_text`; their links are resolved whatever `links` says
 - `links_wait=S` answers after S seconds with the links resolved by then; links still being resolved are `null` and counted in `search_metadata.links_pending`; while that field is there, even at 0, `deep` pages may still be loading
 - `async=true` answers at once with `search_metadata.id`; `GET /searches/<id>.json` answers `"status": "Processing"` until the search and its links are done, then the record. The newest 500 searches are kept there, each for up to an hour; up to 50 async searches wait for the browser at once, more are answered 429
 - Set `SERPMAVEN_API_KEY` to require a key; without one the server only listens on localhost
@@ -380,7 +380,7 @@ serpmaven search "how does http/3 handle packet loss" --deep 3
 - `page_text` is the main text of the page, up to 10,000 characters, without menus and footers
 - A page that cannot be read in 15 seconds, or at all (`HTTP 403`, a PDF, a page that needs JavaScript), has a `page_error` instead
 - Pages are opened through the link lookups' proxy session, not the browser's, and their traffic is counted
-- Private addresses and `localhost` are refused; names are resolved by the proxy when there is one
+- Private addresses and `localhost` are refused. With `--no-proxy`, so are names that resolve to one; behind a proxy, the proxy resolves names and decides
 
 It needs an `http://` proxy or `--no-proxy`. `serve` takes `deep=N` on a request, and the MCP tool takes `deep`.
 
@@ -405,8 +405,8 @@ it with `--no-lean` to also get "People also ask", related searches, and the AI
 Overview and map places when Google shows them. `links` is how many of the top results get their full URL
 (default 5, or `--links N` on the `mcp` command); fewer answers sooner, and a
 result without one carries its site when Google shows it.
-`deep` is how many of the top results to open for their text (default 0;
-`pages` x `deep` can be 5 at most).
+`deep` is how many of the top results to open for their text (default 0, or `--deep N` on
+the `mcp` command; `pages` x `deep` can be 5 at most).
 Positions run on across the pages of one answer. A call repeated with the same
 arguments within 10 minutes gets the first answer back, with no new search.
 When it cannot search at all - no saved login, no browser, or a flag the proxy
@@ -553,7 +553,7 @@ The defaults come from measurements in
 | `--cache-dir DIR` | | Where `--cache-ttl` keeps results (default: a `cache` folder beside the saved login) |
 | `--no-resolve-links` | | Keep result links as Google `/goto` redirects |
 | `--links N` | all; `mcp` 5 | Resolve the links of the first N organic results on each page only; the rest keep their `/goto` redirect. Fewer answers sooner |
-| `--deep N` | 0 (off) | Open the first N results of each page (up to 10) and add their text. See [Deep search](#deep-search) |
+| `--deep N` | 0 (off) | Open the first N results of each page (up to 10) and add their text; not with `--format csv`. See [Deep search](#deep-search) |
 | `--save-html DIR` | | Keep every page's HTML, gzipped |
 | `--channel NAME` | | Browser channel, e.g. `chrome` for the installed Chrome |
 | `--timezone ZONE` | | IANA timezone for the browser, e.g. `Europe/Berlin` |

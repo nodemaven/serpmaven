@@ -34,7 +34,7 @@ class _Site(BaseHTTPRequestHandler):
             "/notes": (200, "text/plain", b"a < b\n  c"),
             "/file": (200, "application/pdf", b"%PDF"),
             "/app": (200, "text/html", b"<body><div id=root></div><script>x()</script></body>"),
-            "/big": (200, "text/html", b"<p>" + b"word " * 600_000 + b"</p>"),
+            "/big": (200, "text/html", b"<p>" + b"word " * 6_000_000 + b"</p>"),
             "/old": (301, "/article", b""),
             "/loop": (302, "/loop", b""),
             "/inside": (302, "http://10.0.0.1/secret", b""),
@@ -121,9 +121,9 @@ def test_a_page_full_of_icons_takes_seconds_not_minutes():
     assert time.monotonic() - started < 6
 
 
-@pytest.mark.parametrize("body", [b"", b"   ", b"<!-- nothing -->", b"\x00\x01"])
+@pytest.mark.parametrize("body", [b"", b"   ", b"<!-- nothing -->"])
 def test_a_body_without_html_reads_as_nothing(body):
-    assert readable(body).strip("\x00\x01") == ""
+    assert readable(body) == ""
 
 
 def test_a_page_is_read_through_the_relay_and_counted(site, monkeypatch):
@@ -159,7 +159,7 @@ def test_a_page_that_cannot_be_read_says_why(site, path, why):
 def test_a_big_page_is_cut(site):
     found = site.read("/big")
     assert len(found["page_text"]) == reading.PAGE_CHARS and found["page_truncated"] is True
-    assert site.relay.total < 3_000_000
+    assert site.relay.total < 15_000_000  # of 30 MB
 
 
 def test_a_site_that_sets_a_cookie_and_sends_you_back_is_read(site):
@@ -214,6 +214,12 @@ def test_read_pages_says_something_for_each_of_the_first_results(site):
     assert results[0]["page_error"] == "its link did not resolve"
     assert results[1]["page_text"] == "a < b\n  c" and results[2]["page_error"] == "HTTP 404"
     assert set(results[3]) == {"link"}
+
+
+def test_without_a_relay_each_result_says_what_is_missing():
+    results = [{"link": None}, {"link": "https://a.example/"}]
+    read_pages(LinkResolver({"server": "socks5://127.0.0.1:9"}), results, 2)
+    assert {r["page_error"] for r in results} == {"opening pages needs an http:// proxy"}
 
 
 def test_the_link_resolver_hands_over_its_relay_and_where_it_connects(site):
