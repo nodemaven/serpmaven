@@ -2,7 +2,7 @@
 
 A query's records (every page it was asked for) are kept as one JSON file named
 by a hash of the query and of the parameters that make it a different search
-(language, country, location, filters, pages, links, the proxy's country).
+(language, country, location, filters, pages, links, deep, the proxy's country).
 Files are readable by their owner only. A file older than the time to
 live is not used and is replaced when the query is asked again. Only queries
 answered on every page are kept.

@@ -77,6 +77,9 @@ class Relay:
         #: `HTTP/1.1 402 traffic exhausted`. The browser only reports a failed
         #: tunnel; this is the proxy's reason.
         self.refusal: str | None = None
+        #: Host -> the address to connect to instead of resolving it again. Not used
+        #: with an upstream proxy.
+        self.pins: dict[str, str] = {}
         self._server: socket.socket | None = None
         self._threads: list[threading.Thread] = []
         self._closing = threading.Event()
@@ -187,7 +190,7 @@ class Relay:
             return
         try:
             if self._upstream_addr is None:
-                upstream = self._open(host, port)
+                upstream = self._open(self.pins.get(host, host), port)
             else:
                 upstream = self._open(*self._upstream_addr)
                 request = (
@@ -240,7 +243,7 @@ class Relay:
             lines.insert(1, "Connection: close")
         try:
             if self._upstream_addr is None:
-                upstream = self._open(target.hostname, target.port or 80)
+                upstream = self._open(self.pins.get(host, host), target.port or 80)
                 path = target.path or "/"
                 if target.query:
                     path += "?" + target.query

@@ -2120,3 +2120,69 @@ def test_a_page_keeps_its_own_next_link():
     web = RefillSession.web.replace("start=10", "start=10&amp;udm=14")
     _, records, _ = _refill_run([THIN], ["pizza new york"], web=web)
     assert "udm" not in records[0]["pagination"]["next"]
+
+
+FAST = {"gap_seconds": (0, 0), "dwell_seconds": (0, 0)}
+
+
+def _opened(monkeypatch):
+    """Every page `deep` opens, without opening it."""
+    opened = []
+
+    def read_page(url, proxy_url, pins):
+        opened.append(url)
+        return {"page_text": "text of " + url}
+
+    monkeypatch.setattr("serpmaven.reading.read_page", read_page)
+    monkeypatch.setattr(_GatedResolver, "proxy_url", "http://127.0.0.1:1", raising=False)
+    monkeypatch.setattr(_GatedResolver, "pins", {}, raising=False)
+    return opened
+
+
+def test_deep_adds_the_text_of_the_first_results_once_their_links_are_in(monkeypatch):
+    opened = _opened(monkeypatch)
+    s = _gated([[SERVED, SERVED, SERVED]], Settings(**FAST, links=1, deep=3))
+    try:
+        pending = s.start_search("a")
+        assert opened == []  # the third link is not in yet
+        _GatedResolver.gate.set()
+        assert pending.wait(5)
+        record = pending.snapshot()[0]
+        assert _GatedResolver.asked == [[1, 2, 3]]  # deep asks for the links it opens
+        assert sorted(opened) == sorted(r["link"] for r in record["organic_results"][:3])
+        assert all(r["page_text"] == "text of " + r["link"] for r in record["organic_results"][:3])
+        assert "pages" in record["search_metadata"]["timings"]
+        assert record["search_parameters"]["deep"] == 3
+
+        opened.clear()
+        plain = s.search("b", deep=0)[0]  # a call's own number wins
+        assert opened == [] and "deep" not in plain["search_parameters"]
+        assert s.search("c", deep=1)[0]["search_parameters"]["deep"] == 1 and len(opened) == 1
+    finally:
+        _GatedResolver.gate.set()
+        s.close()
+
+
+def test_a_page_reader_that_breaks_is_an_event_and_the_record_is_still_served(monkeypatch):
+    def broken(*_args):
+        raise RuntimeError("no threads left")
+
+    monkeypatch.setattr("serpmaven.pending.read_pages", broken)
+    s = _gated([[SERVED]], Settings(**FAST, deep=1))
+    events = []
+    s._emit = events.append
+    _GatedResolver.gate.set()
+    record = next(iter(s.run(["a"])))
+    assert record["search_metadata"]["status"] == "Success"
+    assert [e["step"] for e in events if e["event"] == "link_lookup_failed"] == ["pages"]
+
+
+@pytest.mark.parametrize("off", [{"resolve_links": False}, {"use_relay": False}])
+def test_deep_is_refused_where_it_could_open_nothing(off):
+    with pytest.raises(ValueError, match="relay"):
+        Settings(deep=1, **off)
+    with pytest.raises(ValueError, match="between 0 and"):
+        Settings(deep=11)
+    s = _gated([[SERVED]], Settings(**FAST, **off))
+    with pytest.raises(ValueError, match="relay"):
+        s.start_search("a", deep=1)

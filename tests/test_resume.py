@@ -327,3 +327,17 @@ def test_patient_does_not_wait_out_a_crashed_worker(tmp_path, monkeypatch):
     argv = ["search", "a", "--no-proxy", "-o", str(tmp_path / "o.jsonl"), "--patient", "1"]
     assert cli.main(argv) == 3
     assert slept == []
+
+
+def test_a_deep_run_asks_again_what_was_saved_without_page_text(tmp_path):
+    from serpmaven.output import answered
+
+    out = tmp_path / "out.jsonl"
+    record = {
+        "search_metadata": {"status": "Success"},
+        "search_parameters": {"q": "a", "page": 1},
+        "pagination": {},
+    }
+    out.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    assert answered(out, 1, {}) == {"a"}
+    assert answered(out, 1, {"deep": 3}) == set()
