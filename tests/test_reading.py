@@ -22,6 +22,7 @@ ARTICLE = f"""<html><head><title>T</title><script>track()</script></head><body>
 <table><tr><td>x</td><td>1</td></tr></table>
 <pre><span>def f():</span>
     return 1</pre></main></form><footer>Copyright</footer></body></html>"""
+BIG = b"<p>" + b"word " * 6_000_000 + b"</p>"
 
 
 class _Site(BaseHTTPRequestHandler):
@@ -34,7 +35,7 @@ class _Site(BaseHTTPRequestHandler):
             "/notes": (200, "text/plain", b"a < b\n  c"),
             "/file": (200, "application/pdf", b"%PDF"),
             "/app": (200, "text/html", b"<body><div id=root></div><script>x()</script></body>"),
-            "/big": (200, "text/html", b"<p>" + b"word " * 6_000_000 + b"</p>"),
+            "/big": (200, "text/html", BIG),
             "/old": (301, "/article", b""),
             "/loop": (302, "/loop", b""),
             "/inside": (302, "http://10.0.0.1/secret", b""),
@@ -115,6 +116,12 @@ def test_a_main_part_nested_in_an_unclosed_header_is_still_read():
     assert readable(page.encode()) == LONG.strip() + "\nA"
 
 
+@pytest.mark.parametrize("page", ["<p>a {} b</p>", "<p>a</p>{} b", "<pre>a {} b</pre>"])
+@pytest.mark.parametrize("char", ["&#12;", "&#1;", "&#65535;", "\x0c"])
+def test_a_control_character_does_not_lose_the_page(page, char):
+    assert readable(page.format(char).encode()).split() == ["a", "b"]
+
+
 def test_a_page_full_of_icons_takes_seconds_not_minutes():
     started = time.monotonic()
     assert readable(b"<p>" + b"<svg></svg>word " * 65_000).startswith("word word")
@@ -159,7 +166,7 @@ def test_a_page_that_cannot_be_read_says_why(site, path, why):
 def test_a_big_page_is_cut(site):
     found = site.read("/big")
     assert len(found["page_text"]) == reading.PAGE_CHARS and found["page_truncated"] is True
-    assert site.relay.total < 15_000_000  # of 30 MB
+    assert site.relay.total < len(BIG) / 2  # curl reads ahead, more on a fast machine
 
 
 def test_a_site_that_sets_a_cookie_and_sends_you_back_is_read(site):

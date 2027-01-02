@@ -44,6 +44,8 @@ _TYPES = ("text/html", "application/xhtml+xml", "text/plain")
 _NETLOC = re.compile(r"(?:[\w.-]*[\w-]|\[[\da-f:.]+\])(?::\d+)?", re.ASCII | re.IGNORECASE)
 _CHARSET = re.compile(r"charset=[\"']?([\w-]+)", re.IGNORECASE)
 _META = re.compile(rb"<meta[^>]+charset|<\?xml[^>]+encoding", re.IGNORECASE)
+#: Characters some parser builds read but refuse to have written back.
+_CONTROL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
 #: Stand-ins for a line break and a <pre> space while whitespace is collapsed.
 _BREAK, _SPACE = "\ue001", "\ue000"
 _NOISE = ("script style noscript template svg iframe nav aside button select textarea").split()
@@ -219,14 +221,18 @@ def _mark_lines(part: Any) -> None:
         for junk in part.xpath(path):
             junk.clear(keep_tail=True)
     for el in part.iter(*_BLOCKS):
-        el.text = _BREAK + (el.text or "")
-        el.tail = _BREAK + (el.tail or "")
+        el.text = _BREAK + _clean(el.text)
+        el.tail = _BREAK + _clean(el.tail)
     for cell in part.iter("td", "th"):
-        cell.tail = " " + (cell.tail or "")
+        cell.tail = " " + _clean(cell.tail)
     for pre in part.xpath(".//pre[not(ancestor::pre)]"):
-        code = pre.text_content().expandtabs(4)
+        code = _clean(pre.text_content()).expandtabs(4)
         pre.clear(keep_tail=True)
         pre.text = code.replace("\n", _BREAK).replace(" ", _SPACE)
+
+
+def _clean(text: str | None) -> str:
+    return _CONTROL.sub(" ", text or "")
 
 
 def _lines(el: Any) -> str:
