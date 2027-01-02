@@ -13,6 +13,7 @@ from concurrent.futures import wait as wait_futures
 from typing import Any
 
 from .errors import describe_error
+from .reading import read_pages
 
 
 def _fill_links(
@@ -22,6 +23,7 @@ def _fill_links(
     client=None,
     limit: int | None = None,
     failed: Callable[..., None] | None = None,
+    deep: int = 0,
     top_up: bool = False,
 ) -> None:
     """A record's links: on the exit its page came from, through each result's
@@ -30,7 +32,8 @@ def _fill_links(
     as well, the next results are asked for each of those whose link did not
     resolve, until `limit` links are in or the page has no results left. A step
     that raises is reported to `failed(step=, error=)`; the links it did not
-    reach stay unresolved."""
+    reach stay unresolved. With `deep`, the first that many results are then
+    opened for their text (see `reading`)."""
     mark = time.monotonic()
     results = record.get("organic_results") or []
     batch = results if limit is None else results[:limit]
@@ -68,6 +71,18 @@ def _fill_links(
     with getattr(resolver, "lock", None) or contextlib.nullcontext():
         timings = record["search_metadata"].setdefault("timings", {})
         timings["links"] = round(time.monotonic() - mark, 2)
+    if deep:
+        _open_pages(resolver, record, deep, report)
+
+
+def _open_pages(resolver, record: dict[str, Any], deep: int, report: Callable[..., None]) -> None:
+    mark = time.monotonic()
+    try:
+        read_pages(resolver, record.get("organic_results") or [], deep)
+    except Exception as exc:
+        report("pages", exc)
+    with getattr(resolver, "lock", None) or contextlib.nullcontext():
+        record["search_metadata"]["timings"]["pages"] = round(time.monotonic() - mark, 2)
 
 
 class PendingLinks:

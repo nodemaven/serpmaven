@@ -224,6 +224,10 @@ class LinkResolver:
         timeout: float = TIMEOUT_S,
     ) -> None:
         self._relay = None
+        #: What `reading` opens pages with: the relay's address, and its `pins` when
+        #: there is no proxy behind it.
+        self.proxy_url: str | None = None
+        self.pins: dict[str, str] | None = None
         self._lock = threading.Lock()
         #: Requests in flight on the resolver's own exit, across every page whose
         #: links resolve at once: PARALLEL in all, not per page.
@@ -237,12 +241,12 @@ class LinkResolver:
         self.outcomes: Counter[str] = Counter()
         #: Called with the challenge's length when a held page asks for one.
         self.on_challenge: Callable[[int], None] | None = None
-        proxy_url = None
         if relay_factory is not None and (
             upstream is None or upstream["server"].startswith("http://")
         ):
             self._relay = relay_factory(upstream)
-            proxy_url = self._relay.start()
+            self.proxy_url = self._relay.start()
+            self.pins = self._relay.pins if upstream is None else None
         elif upstream is not None:
             # A SOCKS5 or HTTPS upstream the relay cannot speak; urllib cannot
             # either, so there is no way to resolve through it.
@@ -250,8 +254,8 @@ class LinkResolver:
             self._opener = None
             return
         handlers: list[Any] = [_NoRedirect]
-        if proxy_url:
-            handlers.insert(0, _AlwaysProxy({"http": proxy_url, "https": proxy_url}))
+        if self.proxy_url:
+            handlers.insert(0, _AlwaysProxy({"http": self.proxy_url, "https": self.proxy_url}))
         else:
             handlers.insert(0, urllib.request.ProxyHandler({}))  # ignore proxy env vars
         self._opener = urllib.request.build_opener(*handlers)

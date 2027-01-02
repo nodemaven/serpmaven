@@ -1,6 +1,6 @@
 """`serve`: a small HTTP API in the usual SERP API format over one scraper.
 
-    GET /search.json?q=best+running+shoes[&pages=2][&links=5][&links_wait=5][&async=true]
+    GET /search.json?q=best+running+shoes[&pages=2][&links=5][&links_wait=5][&deep=3][&async=true]
     GET /searches/<id>.json
     GET /health
     POST /web-search  {"query": "best running shoes", "count": 5}
@@ -14,6 +14,7 @@ their own, so the browser goes on to the next request while a caller waits for
 its links.
 
 `links=N` asks the links of the first N organic results only (0: none).
+`deep=N` opens the first N results of each page and adds their text (`page_text`).
 `links_wait=S` answers after S seconds with the links that are in by then; the
 rest are null and `search_metadata.links_pending` counts them. `async=true`
 answers at once with `search_metadata.id`; `/searches/<id>.json` answers with
@@ -56,6 +57,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from . import env, hints
+from .reading import DEEP_MAX
 from .scraper import ExitsRefused, PendingLinks, Scraper
 
 REQUEST_TIMEOUT_S = 900
@@ -233,15 +235,17 @@ def search_job(
     hl: str | None = None,
     gl: str | None = None,
     links: int | None = None,
+    deep: int | None = None,
 ) -> Callable[[Scraper], list[dict[str, Any]]]:
     """A job that runs one query for `pages` pages and leaves the identity open.
     `hl` and `gl` override the scraper's for this query; `links` is how many
-    organic results per page get their link resolved (None: all).
+    organic results per page get their link resolved (None: all), `deep` how many
+    are opened for their text.
 
     The upkeep the query leaves (a browser restart) is not done here:
     queue `settle_job` once the answer is out, so the caller does not wait for it.
     """
-    return _query_job("search", query, pages, hl, gl, links)
+    return _query_job("search", query, pages, hl, gl, links, deep=deep)
 
 
 def start_job(
@@ -251,15 +255,16 @@ def start_job(
     gl: str | None = None,
     links: int | None = None,
     top_up: bool = False,
+    deep: int | None = None,
 ) -> Callable[[Scraper], PendingLinks]:
     """As `search_job`, but the job ends once the pages are read: their links
     go on resolving off the worker thread, and the caller waits for them there.
     With `top_up`, a result whose link fails is replaced by the next on its page."""
-    return _query_job("start_search", query, pages, hl, gl, links, top_up)
+    return _query_job("start_search", query, pages, hl, gl, links, top_up, deep)
 
 
 def _query_job(
-    method: str, query, pages, hl, gl, links=None, top_up=False
+    method: str, query, pages, hl, gl, links=None, top_up=False, deep=None
 ) -> Callable[[Scraper], Any]:
     def job(scraper: Scraper) -> Any:
         saved = scraper.settings.pages
@@ -270,6 +275,8 @@ def _query_job(
                 options["links"] = links
             if top_up:
                 options["top_up"] = True
+            if deep is not None:
+                options["deep"] = deep
             return getattr(scraper, method)(query, settle=False, **options)
         except ExitsRefused:
             # Report it to this caller, but let the next request try again.
@@ -406,10 +413,22 @@ class _Request:
     gl: str | None
     links: int | None
     links_wait: float | None
+    deep: int | None
     asynchronous: bool
 
 
 Reply = tuple[int, Any]
+
+
+def _deep(params: dict[str, str]) -> int | None:
+    """The request's `deep`, or None when it has none; ValueError on a bad one."""
+    if not params.get("deep"):
+        return None
+    deep = int(params["deep"])
+    if not 0 <= deep <= DEEP_MAX:
+        raise ValueError("deep is out of range")
+    return deep
+
 
 #: Largest `POST /web-search` body read, and the most results it answers.
 WEB_SEARCH_BODY_MAX = 64 * 1024
@@ -477,7 +496,7 @@ class Routes:
         # the next one on the page, so a page answers `count` links while it can.
         links = min(RESULTS_PER_PAGE, count)
         status, answer = self.search(
-            {"q": query, "pages": str(pages), "links": str(links)}, top_up=True
+            {"q": query, "pages": str(pages), "links": str(links), "deep": "0"}, top_up=True
         )
         if status != 200:
             return status, answer
@@ -529,9 +548,18 @@ class Routes:
             "hl": request.hl,
             "gl": request.gl,
             "links": request.links,
+            "deep": request.deep,
         }
         search = self.archive.new({k: v for k, v in parameters.items() if v is not None})
-        job = start_job(request.query, request.pages, request.hl, request.gl, request.links, top_up)
+        job = start_job(
+            request.query,
+            request.pages,
+            request.hl,
+            request.gl,
+            request.links,
+            top_up,
+            request.deep,
+        )
         if request.asynchronous:
             self.worker.submit(job).add_done_callback(self._ran(search))
             return 200, search.body()
@@ -558,14 +586,18 @@ class Routes:
                 links = int(params["links"])
             if params.get("links_wait", "") != "":
                 links_wait = float(params["links_wait"])
+            deep = _deep(params)
         except ValueError:
-            return 400, {"error": "links must be an integer, links_wait a number"}
+            return 400, {
+                "error": "links must be an integer, links_wait a number, "
+                f"deep an integer from 0 to {DEEP_MAX}"
+            }
         if links is not None and links < 0:
             return 400, {"error": "links must be 0 or more"}
         if links_wait is not None and not 0 <= links_wait <= REQUEST_TIMEOUT_S:
             return 400, {"error": f"links_wait must be between 0 and {REQUEST_TIMEOUT_S}"}
         asynchronous = params.get("async", "").lower() in ("1", "true")
-        return _Request(query, pages, hl, gl, links, links_wait, asynchronous)
+        return _Request(query, pages, hl, gl, links, links_wait, deep, asynchronous)
 
     def _take_async_slot(self) -> int | None:
         """Take a slot for an async search: None when taken, else how many wait."""

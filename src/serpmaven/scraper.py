@@ -44,6 +44,7 @@ from .output import build_record
 from .parse import parse_serp
 from .pending import PendingLinks, _fill_links, _unresolved  # noqa: F401
 from .proxy import ProxySource, new_session_id
+from .reading import DEEP_MAX
 from .relay import Relay
 
 MB = 1024 * 1024
@@ -100,6 +101,11 @@ def _result_key(result: dict[str, Any]) -> tuple[str, str]:
     """What makes two organic results the same one across a query's pages: the
     links themselves can differ (a /goto token is per page)."""
     return (result.get("title") or "", result.get("displayed_link") or result.get("link") or "")
+
+
+def _enough_links(limit: int | None, deep: int) -> int | None:
+    """The link limit (None: all), raised to the results `deep` opens."""
+    return None if limit is None else max(limit, deep)
 
 
 def _drop_repeats(parsed: dict[str, Any], seen: set[tuple[str, str]]) -> int:
@@ -159,6 +165,9 @@ class Settings:
     #: (0: none, None: all). Fewer links answer sooner and cost less traffic;
     #: a call to `search` or `start_search` can ask its own number.
     links: int | None = None
+    #: Open the first that many results of each page for their text (see `reading`).
+    #: Their links are resolved whatever `links` says; a call can ask its own number.
+    deep: int = 0
     #: Identities to warm in the background once the current one is served,
     #: so the next exit is ready when this one is retired. Each costs a
     #: warm-up's traffic whether it is used or not.
@@ -233,6 +242,7 @@ class Settings:
             raise ValueError("restart_every must be 0 or more")
         if self.links is not None and self.links < 0:
             raise ValueError("links must be 0 or more")
+        self.check_deep(self.deep)
         if self.renew_donors_every < 0:
             raise ValueError("renew_donors_every must be 0 or more")
         for name in ("gap_seconds", "dwell_seconds", "settle_seconds"):
@@ -251,6 +261,13 @@ class Settings:
                 raise ValueError("profile opens one browser at a time, so spare must be 0")
             if self.engine != engines.DEFAULT_ENGINE:
                 raise ValueError(f"profile works with the {engines.DEFAULT_ENGINE} engine only")
+
+    def check_deep(self, deep: int) -> None:
+        """Raise when these settings cannot open `deep` results a page."""
+        if not 0 <= deep <= DEEP_MAX:
+            raise ValueError(f"deep must be between 0 and {DEEP_MAX}")
+        if deep and not (self.resolve_links and self.use_relay):
+            raise ValueError("deep opens result links through the relay, so neither can be off")
 
 
 #: The file in a user's profile that holds its sticky session id.
@@ -295,10 +312,10 @@ def profile_session_id(profile: str) -> str:
     raise ValueError(f"cannot read the proxy session id in {path}")
 
 
-def filter_params(s: Settings) -> dict[str, str]:
+def filter_params(s: Settings) -> dict[str, Any]:
     """What a record's `search_parameters` carry for these settings' location and
     filters (`location`, `tbs`, `pws`, `nfpr`, `cr`, `lr`, `udm`), as written there,
-    and `web_refill` when it is off."""
+    `web_refill` when it is off, and `deep` when it is on."""
     shown = {
         k: v
         for k, v in browser.url_params(
@@ -316,6 +333,8 @@ def filter_params(s: Settings) -> dict[str, str]:
         shown["location"] = s.location
     if not s.web_refill and not s.lean:
         shown["web_refill"] = "off"
+    if s.deep:
+        shown["deep"] = s.deep
     return shown
 
 
@@ -680,6 +699,7 @@ class Scraper:
         gl: str | None = None,
         links: int | None = None,
         top_up: bool = False,
+        deep: int | None = None,
     ) -> list[dict[str, Any]]:
         """One query, keeping the identity open for the next call (serve, MCP).
 
@@ -692,9 +712,12 @@ class Scraper:
         `hl` and `gl` override the settings for this query. `links` asks the
         links of the first that many organic results only (0: none); with
         `top_up`, a result whose link does not resolve is replaced by the next one,
-        as long as the page has results left.
+        as long as the page has results left. `deep` opens the first that many
+        results of each page and adds their text.
         """
-        pending = self.start_search(query, settle=settle, hl=hl, gl=gl, links=links, top_up=top_up)
+        pending = self.start_search(
+            query, settle=settle, hl=hl, gl=gl, links=links, top_up=top_up, deep=deep
+        )
         return [self._finish(r) for r in pending.records]
 
     def start_search(
@@ -705,14 +728,17 @@ class Scraper:
         gl: str | None = None,
         links: int | None = None,
         top_up: bool = False,
+        deep: int | None = None,
     ) -> PendingLinks:
         """As `search`, but returns once the results pages are read: their
         links go on resolving on the link threads, so the browser is free for
         the next query while a caller waits for them (`PendingLinks.wait`)."""
         if links is not None and links < 0:
             raise ValueError("links must be 0 or more")
-        if links is None:
-            links = self.settings.links
+        saved_deep = self.settings.deep
+        deep = saved_deep if deep is None else deep
+        self.settings.check_deep(deep)
+        links = _enough_links(self.settings.links if links is None else links, deep)
         self.settle()
         # Jobs a caller of an earlier start_search waited for, or did not.
         self._link_jobs = {k: job for k, job in self._link_jobs.items() if not job.done()}
@@ -720,6 +746,7 @@ class Scraper:
         self._locale = {k: v for k, v in (("hl", hl), ("gl", gl)) if v}
         self._link_limit = links
         self._link_top_up = top_up
+        self.settings.deep = deep
         records: list[dict[str, Any]] = []
         try:
             for record in self._query(query.strip(), settle=settle):
@@ -730,6 +757,7 @@ class Scraper:
             self._locale = {}
             self._link_limit = None
             self._link_top_up = False
+            self.settings.deep = saved_deep
         jobs = {
             index: self._link_jobs[id(record)]
             for index, record in enumerate(records)
@@ -764,7 +792,7 @@ class Scraper:
             lean=s.lean,
         )
 
-    def _record_params(self) -> dict[str, str]:
+    def _record_params(self) -> dict[str, Any]:
         return filter_params(self.settings)
 
     def settle(self) -> None:
@@ -1150,7 +1178,9 @@ class Scraper:
         if whole or web is not None:
             self._note_web_results(record, web, query, page, verdict)
         resolver = self._links()
+        deep = self.settings.deep
         limit = self._link_limit if self._link_limit is not None else self.settings.links
+        limit = _enough_links(limit, deep)
         if resolver is not None and limit != 0:
             if self._link_pool is None:
                 self._link_pool = ThreadPoolExecutor(
@@ -1169,6 +1199,7 @@ class Scraper:
                 client,
                 limit,
                 failed,
+                deep,
                 self._link_top_up,
             )
         return record

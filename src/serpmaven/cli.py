@@ -26,6 +26,7 @@ from .parse import parse_serp
 from .pool import Pool, WorkerFailed
 from .progress import Progress
 from .proxy import NodeMavenDemoSource, NodeMavenSource, ProxyTemplate
+from .reading import DEEP_MAX
 from .relay import Relay
 from .scraper import (
     KEEP_HOURS,
@@ -431,6 +432,14 @@ def _scraper_options(p: argparse.ArgumentParser) -> None:
         help="resolve the links of the first N organic results on each page only "
         "(0: none; default all, mcp 5); the rest carry their /goto redirect",
     )
+    p.add_argument(
+        "--deep",
+        type=int,
+        default=0,
+        metavar="N",
+        help="also open the first N results of each page and add their text as page_text "
+        f"(default 0: off, at most {DEEP_MAX})",
+    )
     p.add_argument("-v", "--verbose", action="store_true", help="log identities to stderr")
 
 
@@ -620,6 +629,7 @@ def _settings(args, *, pages: int = 1, worker: int | None = None) -> Settings:
         save_html=_html_dir(args.save_html, worker),
         resolve_links=not args.no_resolve_links,
         links=args.links,
+        deep=args.deep,
         hl=args.hl,
         gl=args.gl,
         location=args.location,
@@ -824,8 +834,15 @@ class _Answers:
                 self.cache.put(q, got)
 
 
-def _search(args) -> int:
+def _output_format(args) -> str:
     fmt = args.format or _format_for(args.output)
+    if args.deep and fmt == "csv":
+        raise ValueError("--deep adds page text, which csv has no column for: use jsonl or json")
+    return fmt
+
+
+def _search(args) -> int:
+    fmt = _output_format(args)
     queries = _read_queries(args)
     if args.resume:
         queries = _resume(args, fmt, queries)
@@ -861,7 +878,8 @@ def _search(args) -> int:
                         args.workers,
                         args.price_per_gb,
                         _has_cookie_sets(args),
-                    ),
+                    )
+                    + (", plus the pages --deep opens" if args.deep else ""),
                     file=sys.stderr,
                 )
             code = _search_live(args, queries, writer, progress, failed, cache)
@@ -1003,7 +1021,7 @@ def _mcp(args) -> int:
         return 1
     with stack:
         try:
-            McpServer(worker).serve()
+            McpServer(worker, deep=args.deep).serve()
         finally:
             worker.stop()
     return 0

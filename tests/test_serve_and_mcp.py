@@ -1092,3 +1092,57 @@ def test_compact_lists_the_overview_sources_by_link_or_site():
         {"title": "T", "link": "https://a.example/p"},
         {"site": "b.example"},
     ]
+
+
+def test_deep_reaches_the_scraper_from_the_api_and_the_tool(api, worker):
+    base = api()
+    assert get(base + "/search.json?q=a&deep=3")[0] == 200
+    assert worker.fake.locales[-1] == {"deep": 3}
+    assert get(base + "/search.json?q=b")[0] == 200
+    assert worker.fake.locales[-1] == {}
+    for bad in ("-1", "11", "three"):
+        assert get(base + f"/search.json?q=c&deep={bad}")[0] == 400
+    server = McpServer(worker, stdout=io.StringIO())
+    args = {"query": "shoes", "deep": 2}
+    rpc(server, "tools/call", {"name": "google_search", "arguments": args})
+    assert worker.fake.locales[-1] == {"deep": 2}
+    calls = len(worker.fake.calls)
+    for bad in (-1, 6, "3", True):
+        args = {"query": "q", "deep": bad}
+        reply = rpc(server, "tools/call", {"name": "google_search", "arguments": args})
+        assert reply["result"]["isError"] is True
+    args = {"query": "q", "pages": 3, "deep": 2}  # six pages of text in one answer
+    reply = rpc(server, "tools/call", {"name": "google_search", "arguments": args})
+    assert reply["result"]["isError"] is True
+    assert len(worker.fake.calls) == calls
+
+
+@pytest.mark.parametrize(("pages", "deep"), [(1, 5), (2, 2), (3, 1)])
+def test_the_servers_own_deep_is_lowered_to_what_one_call_may_open(worker, pages, deep):
+    server = McpServer(worker, stdout=io.StringIO(), deep=10)
+    args = {"query": "q", "pages": pages}
+    rpc(server, "tools/call", {"name": "google_search", "arguments": args})
+    assert worker.fake.locales[-1] == {"deep": deep}
+    args["hl"] = "de"  # another search, so the first answer is not reused
+    null = {**args, "deep": None}
+    rpc(server, "tools/call", {"name": "google_search", "arguments": null})
+    assert worker.fake.locales[-1] == {"hl": "de", "deep": deep}
+    rpc(server, "tools/call", {"name": "google_search", "arguments": {**args, "deep": 0}})
+    assert worker.fake.locales[-1] == {"hl": "de", "deep": 0}
+
+
+def test_web_search_opens_no_pages(api, worker):
+    request = urllib.request.Request(
+        api() + "/web-search", b'{"query": "a", "count": 1}', {"Content-Type": "application/json"}
+    )
+    urllib.request.urlopen(request, timeout=10).close()
+    assert worker.fake.locales[-1]["deep"] == 0  # whatever --deep the server runs with
+
+
+def test_compact_keeps_what_was_read_of_a_page():
+    read, unread = record("a"), record("a", page=2)
+    read["organic_results"][0].update(page_text="All of it", page_truncated=True)
+    unread["organic_results"][0]["page_error"] = "HTTP 403"
+    first, second = compact([read, unread])["results"]
+    assert first["page_text"] == "All of it" and first["page_truncated"] is True
+    assert second["page_error"] == "HTTP 403" and "page_text" not in second

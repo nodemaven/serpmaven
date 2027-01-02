@@ -597,3 +597,10 @@ def test_keep_profile_needs_the_profile_it_keeps():
 
     with pytest.raises(ValueError, match="profile_dir"):
         BrowserSession(keep_profile=True)
+
+
+def test_deep_refuses_csv_before_the_output_file_is_emptied(tmp_path, capsys):
+    out = tmp_path / "out.csv"
+    out.write_text("kept", encoding="utf-8")
+    assert cli.main(["search", "q", "--no-proxy", "--deep", "2", "-o", str(out)]) == 1
+    assert "--deep" in capsys.readouterr().err and out.read_text(encoding="utf-8") == "kept"
